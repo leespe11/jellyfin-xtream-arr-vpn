@@ -485,8 +485,8 @@ a browser.
 
 `bootstrap.sh` builds Lidarr's `Music` quality profile from `MUSIC_QUALITIES` in `.env`:
 MP3 or AAC at 256-320 kbps (an album takes ~90 MB), then 192-224, then YouTube's
-AAC-VBR. An album in the first tier is done; a lower one is replaced when a better
-release turns up. FLAC (~300 MB an album) is left out; put `FLAC/ALAC,` at the front
+AAC-VBR. Lidarr takes the best it finds and keeps it: upgrades are off, as in Sonarr
+and Radarr, so a YouTube download stays until you search the album again in Lidarr. FLAC (~300 MB an album) is left out; put `FLAC/ALAC,` at the front
 of `MUSIC_QUALITIES` to want it. Artists added before keep their profile: change them
 in Lidarr's Mass Editor.
 

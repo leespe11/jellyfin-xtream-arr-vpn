@@ -1,8 +1,8 @@
 # Builds Lidarr's music quality profile from its blank one (GET qualityprofile/schema).
 # $tiers lists the allowed qualities best first, each tier an array of names that count as
-# equal (one group). The best tier is the cutoff: once an album has one of those, Lidarr
-# stops upgrading it; anything in a lower tier (YouTube's AAC-VBR, say) is replaced when a
-# better release turns up. Every other quality is off.
+# equal (one group). Lidarr takes the best tier it finds and keeps it: no upgrades, as in
+# Sonarr and Radarr, so a YouTube download (AAC-VBR) stays unless replaced by hand. Every
+# other quality is off.
 # Arguments: $name, $tiers (array of arrays of quality names).
 . as $schema
 | [.items[] | if .quality then .quality else .items[].quality end] as $all
@@ -17,6 +17,6 @@
            items: map(entry | .allowed = true)} end] as $allowed
 | $schema
 | .name = $name
-| .upgradeAllowed = true
+| .upgradeAllowed = false
 | .items = [$all[] | select(.name | IN($listed[]) | not) | entry] + $allowed
 | .cutoff = ($allowed[-1] | .id // .quality.id)
