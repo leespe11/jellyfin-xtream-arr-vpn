@@ -456,6 +456,9 @@
       "PathInfos": [
         {
           "Path": "/media/music"
+        },
+        {
+          "Path": "/media/youtube"
         }
       ],
       "SaveLocalMetadata": false,

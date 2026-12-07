@@ -38,13 +38,14 @@ apply_port() {
 # are: JELLYFIN_BULK_DIR from .env, or inside config/jellyfin.
 jellyfin_bulk_dir() { local d; d=$(env_val JELLYFIN_BULK_DIR); printf '%s' "${d:-config/jellyfin}"; }
 
-# Reads MOVIES_DIR, SERIES_DIR, MUSIC_DIR, TORRENTS_DIR, YOUTUBE_DIR and DATA_ROOT (their
-# folder, mounted as /data so downloads can be hard-linked into the media folders) from
-# .env, and sets MOVIES_PATH, SERIES_PATH, MUSIC_PATH, TORRENTS_PATH, YOUTUBE_PATH (the
+# Reads MOVIES_DIR, SERIES_DIR, MUSIC_DIR, TORRENTS_DIR, YOUTUBE_DIR, PLAYLISTS_DIR and
+# DATA_ROOT (their folder, mounted as /data so downloads can be hard-linked into the
+# media folders) from .env, and sets MOVIES_PATH, SERIES_PATH, MUSIC_PATH, TORRENTS_PATH, YOUTUBE_PATH (the
 # same folders inside the containers).
 media_dirs() {
   MOVIES_DIR=$(env_val MOVIES_DIR); SERIES_DIR=$(env_val SERIES_DIR); MUSIC_DIR=$(env_val MUSIC_DIR)
   TORRENTS_DIR=$(env_val TORRENTS_DIR); YOUTUBE_DIR=$(env_val YOUTUBE_DIR); DATA_ROOT=$(env_val DATA_ROOT)
+  PLAYLISTS_DIR=$(env_val PLAYLISTS_DIR)
   MOVIES_PATH=/data${MOVIES_DIR#"$DATA_ROOT"}
   SERIES_PATH=/data${SERIES_DIR#"$DATA_ROOT"}
   MUSIC_PATH=/data${MUSIC_DIR#"$DATA_ROOT"}

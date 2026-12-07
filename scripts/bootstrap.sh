@@ -54,7 +54,8 @@ for cmd in docker jq curl python3 md5sum; do
   have "$cmd" || { echo "$cmd is not installed (see README, Requirements)"; exit 1; }
 done
 missing=()
-for v in PUID PGID DATA_ROOT MOVIES_DIR SERIES_DIR MUSIC_DIR TORRENTS_DIR YOUTUBE_DIR ADMIN_USER ADMIN_PASSWORD \
+for v in PUID PGID DATA_ROOT MOVIES_DIR SERIES_DIR MUSIC_DIR TORRENTS_DIR YOUTUBE_DIR PLAYLISTS_DIR \
+         ADMIN_USER ADMIN_PASSWORD \
          JELLYFIN_ADMIN_USER JELLYFIN_ADMIN_PASSWORD DISPATCHARR_ADMIN_USER DISPATCHARR_ADMIN_PASSWORD \
          QBIT_USERNAME QBIT_PASSWORD SONARR_API_KEY RADARR_API_KEY LIDARR_API_KEY PROWLARR_API_KEY BAZARR_API_KEY \
          SEERR_API_KEY QBIT_API_KEY DISPATCHARR_XC_USER DISPATCHARR_XC_PASSWORD QUALITY_PROFILE QUALITIES X265_SCORE; do
@@ -66,7 +67,7 @@ ADMIN_USER=$(env_val ADMIN_USER); ADMIN_PASSWORD=$(env_val ADMIN_PASSWORD)
 D_USER=$(env_val DISPATCHARR_ADMIN_USER); D_PASS=$(env_val DISPATCHARR_ADMIN_PASSWORD)
 PUID=$(env_val PUID); PGID=$(env_val PGID)
 media_dirs
-for d in "$MOVIES_DIR" "$SERIES_DIR" "$MUSIC_DIR" "$TORRENTS_DIR" "$YOUTUBE_DIR"; do
+for d in "$MOVIES_DIR" "$SERIES_DIR" "$MUSIC_DIR" "$TORRENTS_DIR" "$YOUTUBE_DIR" "$PLAYLISTS_DIR"; do
   case $d in "$DATA_ROOT"/?*) ;; *)
     echo "$d isn't inside DATA_ROOT ($DATA_ROOT): the movies, series, music and downloads folders"
     echo "must be subfolders of it. Fix them in .env, or delete those lines and run scripts/generate-env.sh."
@@ -114,11 +115,12 @@ say "ok"
 step "Folders"
 # The media and download folders (and qBittorrent's incomplete folder). Only these
 # folders are chowned, never what's already in them.
-mkdir -p "$MOVIES_DIR" "$SERIES_DIR" "$MUSIC_DIR" "$TORRENTS_DIR/incomplete" "$YOUTUBE_DIR"
-chown "$PUID:$PGID" "$MOVIES_DIR" "$SERIES_DIR" "$MUSIC_DIR" "$TORRENTS_DIR" "$TORRENTS_DIR/incomplete" "$YOUTUBE_DIR"
+mkdir -p "$MOVIES_DIR" "$SERIES_DIR" "$MUSIC_DIR" "$TORRENTS_DIR/incomplete" "$YOUTUBE_DIR" "$PLAYLISTS_DIR"
+chown "$PUID:$PGID" "$MOVIES_DIR" "$SERIES_DIR" "$MUSIC_DIR" "$TORRENTS_DIR" "$TORRENTS_DIR/incomplete" \
+  "$YOUTUBE_DIR" "$PLAYLISTS_DIR"
 say "movies $MOVIES_DIR, series $SERIES_DIR, music $MUSIC_DIR, downloads $TORRENTS_DIR (as $MOVIES_PATH, $SERIES_PATH, $MUSIC_PATH, $TORRENTS_PATH in the apps)"
-say "YouTube downloads (MeTube) $YOUTUBE_DIR (as $YOUTUBE_PATH in Lidarr)"
-mkdir -p config/{sonarr,radarr,lidarr,metube,prowlarr,bazarr/config,qbittorrent/qBittorrent,seerr,dispatcharr} \
+say "YouTube downloads $YOUTUBE_DIR, playlist CSV drop folder $PLAYLISTS_DIR"
+mkdir -p config/{sonarr,radarr,lidarr,metube,playlist-import,prowlarr,bazarr/config,qbittorrent/qBittorrent,seerr,dispatcharr} \
          config/jellyfin-cache config/jellyfin/{config,plugins/configurations} \
          "$JELLYFIN_BULK"/{metadata,xtream-library/Movies,xtream-library/Series}
 say "ok"
@@ -138,7 +140,7 @@ seed() {  # template destination format [owner]
 seed $T/sonarr/config.xml   config/sonarr/config.xml   xml "$PUID:$PGID"
 seed $T/radarr/config.xml   config/radarr/config.xml   xml "$PUID:$PGID"
 seed $T/lidarr/config.xml   config/lidarr/config.xml   xml "$PUID:$PGID"
-chown "$PUID:$PGID" config/metube
+chown "$PUID:$PGID" config/metube config/playlist-import
 seed $T/prowlarr/config.xml config/prowlarr/config.xml xml "$PUID:$PGID"
 
 QCONF=config/qbittorrent/qBittorrent/qBittorrent.conf
@@ -303,6 +305,12 @@ if $JELLYFIN_OK; then
       problem "could not create Jellyfin library $name"
     fi
   done < <(render $T/jellyfin/libraries.json json | jq -c '.[]')
+  # A Music library made before the YouTube folder existed gets it added.
+  if jf GET /Library/VirtualFolders | jq -e '.[] | select(.Name == "Music")
+       | (.Locations | index("/media/youtube")) == null' >/dev/null; then
+    jf POST /Library/VirtualFolders/Paths '{"Name":"Music","PathInfo":{"Path":"/media/youtube"}}' >/dev/null \
+      && say "added /media/youtube to the Music library" || problem "could not add /media/youtube to Jellyfin's Music library"
+  fi
   [ $created -eq 0 ] || jf POST /Library/Refresh >/dev/null || true
 
   # Library scan daily at 4:30 instead of every 12 h (only while it's Jellyfin's default).
@@ -587,8 +595,8 @@ Left to do by hand, in this order:
   7. Seerr (http://$HOST:5055, login $JF_USER):
      Settings -> Jellyfin -> Start Scan, so it knows what you already have.
   8. Tailscale: open the login link from \`docker logs tailscale\`.
-  9. Music (http://$HOST:8686, login $ADMIN_USER): add artists in Lidarr. From YouTube:
-     paste links in MeTube (http://$HOST:8081) and pick Audio, then in Lidarr
-     Wanted -> Manual Import from $YOUTUBE_PATH.
+  9. Music: drop YouTube Music playlist CSVs from Google Takeout in $PLAYLISTS_DIR
+     (each becomes a Jellyfin playlist); paste single songs or albums in MeTube
+     (http://$HOST:8081, pick Audio); add artists in Lidarr (http://$HOST:8686).
 EOF
 [ ${#PROBLEMS[@]} -eq 0 ]

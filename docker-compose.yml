@@ -103,8 +103,8 @@ services:
     restart: unless-stopped
 
   # yt-dlp with a web page: paste a YouTube / YouTube Music link (song, album, playlist),
-  # pick Audio, and it lands in YOUTUBE_DIR, sorted Artist/Album/. Lidarr imports from
-  # there (Wanted -> Manual Import). Not behind the VPN on purpose: YouTube asks VPN
+  # pick Audio, and it lands in YOUTUBE_DIR, sorted Artist/Album/, which is part of
+  # Jellyfin's Music library. Not behind the VPN on purpose: YouTube asks VPN
   # addresses to "sign in to confirm you're not a bot". To use the VPN anyway, add
   # network_mode: "service:gluetun" and move the port to gluetun's list.
   metube:
@@ -125,6 +125,29 @@ services:
       - ${YOUTUBE_DIR:-/mnt/storage/youtube}:/downloads
     ports:
       - 8081:8081
+    restart: unless-stopped
+
+  # YouTube Music playlists from Google Takeout -> Jellyfin playlists: drop a playlist's
+  # CSV in PLAYLISTS_DIR; its songs are downloaded into YOUTUBE_DIR and a Jellyfin
+  # playlist with its name is made (see scripts/playlist-import.py and README, Music).
+  # Uses MeTube's image for its yt-dlp, FFmpeg and YouTube token helper.
+  playlist-import:
+    image: ghcr.io/alexta69/metube:2026.12.07
+    container_name: playlist-import
+    user: "${PUID}:${PGID}"
+    entrypoint: ["python3", "-u", "/playlist-import.py"]
+    environment:
+      - TZ=${TZ}
+      - HOME=/state
+      - JELLYFIN_USER=${JELLYFIN_ADMIN_USER}
+      - JELLYFIN_PASSWORD=${JELLYFIN_ADMIN_PASSWORD}
+    volumes:
+      - ./scripts/playlist-import.py:/playlist-import.py:ro
+      - ./config/playlist-import:/state
+      - ${PLAYLISTS_DIR:-/mnt/storage/playlists}:/playlists
+      - ${YOUTUBE_DIR:-/mnt/storage/youtube}:/media/youtube
+    healthcheck:
+      disable: true
     restart: unless-stopped
 
   bazarr:
@@ -177,6 +200,7 @@ services:
       - ${MOVIES_DIR:-/mnt/storage/Movies}:/media/movies
       - ${SERIES_DIR:-/mnt/storage/Series}:/media/tvshows
       - ${MUSIC_DIR:-/mnt/storage/Music}:/media/music
+      - ${YOUTUBE_DIR:-/mnt/storage/youtube}:/media/youtube
     # An Intel or AMD GPU (/dev/dri) is added by docker-compose.override.yml, which
     # bootstrap.sh writes on machines that have one.
     restart: unless-stopped

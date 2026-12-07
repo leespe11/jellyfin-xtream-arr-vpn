@@ -226,9 +226,10 @@ subfolder MOVIES_DIR "Movies" Movies
 subfolder SERIES_DIR "Series" Series
 subfolder MUSIC_DIR "Music" Music
 subfolder TORRENTS_DIR "Downloads (torrents)" torrents
-subfolder YOUTUBE_DIR "YouTube downloads (MeTube)" youtube
+subfolder YOUTUBE_DIR "YouTube downloads" youtube
+subfolder PLAYLISTS_DIR "Drop folder for YouTube Music playlist CSVs" playlists
 for d in "$(env_val MOVIES_DIR)" "$(env_val SERIES_DIR)" "$(env_val MUSIC_DIR)" \
-         "$(env_val TORRENTS_DIR)/incomplete" "$(env_val YOUTUBE_DIR)"; do
+         "$(env_val TORRENTS_DIR)/incomplete" "$(env_val YOUTUBE_DIR)" "$(env_val PLAYLISTS_DIR)"; do
   [ -d "$d" ] || { mkdir -p "$d" && echo "  created $d"; }
 done
 explain JELLYFIN_BULK_DIR <<'EOF'

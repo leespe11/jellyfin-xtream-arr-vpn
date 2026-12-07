@@ -87,6 +87,7 @@ otherwise grows past 100 GB.
 | Sonarr / Radarr | 8989 / 7878 | admin | | Series / movie downloads |
 | Lidarr | 8686 | admin | | Music downloads and library |
 | MeTube | 8081 | | no, on purpose (see [Music](#music)) | YouTube / YouTube Music downloads (yt-dlp) |
+| playlist-import | | | no, on purpose | YouTube Music playlists from Google Takeout -> Jellyfin playlists |
 | Prowlarr | 9696 | admin | | Indexers for Sonarr, Radarr and Lidarr |
 | Bazarr | 6767 | admin | | Subtitles |
 | qBittorrent | 8080 | qBittorrent | yes, bound to the tunnel | Torrents |
@@ -116,7 +117,8 @@ jellyfin-xtream-arr-vpn/      the stack folder (this repo)
 ├── Series/                   SERIES_DIR
 ├── Music/                    MUSIC_DIR
 ├── torrents/                 TORRENTS_DIR
-├── youtube/                  YOUTUBE_DIR: MeTube's downloads, waiting for Lidarr to import them
+├── youtube/                  YOUTUBE_DIR: songs from MeTube and playlist-import
+├── playlists/                PLAYLISTS_DIR: drop YouTube Music playlist CSVs here
 └── jellyfin/                 JELLYFIN_BULK_DIR, if you set one: artwork (metadata/) and STRM files (xtream-library/)
 ```
 
@@ -254,7 +256,7 @@ All in `.env`; `.env.example` explains each one. The ones you're most likely to 
 | Setting | Default | What it does |
 |---|---|---|
 | `DATA_ROOT` | asked | Your media folder; mounted as `/data` in Sonarr, Radarr, Lidarr, Bazarr and qBittorrent |
-| `MOVIES_DIR`, `SERIES_DIR`, `MUSIC_DIR`, `TORRENTS_DIR`, `YOUTUBE_DIR` | asked | Full paths of the folders inside `DATA_ROOT` (they must be inside it) |
+| `MOVIES_DIR`, `SERIES_DIR`, `MUSIC_DIR`, `TORRENTS_DIR`, `YOUTUBE_DIR`, `PLAYLISTS_DIR` | asked | Full paths of the folders inside `DATA_ROOT` (they must be inside it) |
 | `JELLYFIN_BULK_DIR` | empty | Jellyfin's artwork and STRM files; empty = `./config/jellyfin` |
 | `QUALITY_PROFILE` | `HD-1080p` | The profile Seerr requests with |
 | `QUALITIES` | `WEBDL-1080p,WEBRip-1080p,Bluray-1080p,HDTV-1080p` | What it accepts, as one group |
@@ -424,36 +426,66 @@ library scan every day at 6:00.
 
 ## Music
 
+Three ways in, all ending up in Jellyfin's **Music** library:
+
+| | For | Saves to |
+|---|---|---|
+| **playlist-import** | Your YouTube Music playlists, from Google Takeout | `YOUTUBE_DIR` |
+| **MeTube** (`:8081`) | A song, album or playlist you paste a link to | `YOUTUBE_DIR` |
+| **Lidarr** (`:8686`) | Whole artists' albums from torrents, kept up to date | `MUSIC_DIR` |
+
+### Your YouTube Music playlists
+
+1. In [Google Takeout](https://takeout.google.com), pick only **YouTube and YouTube
+   Music**, and under its options only **playlists**. Each playlist comes as
+   `Takeout/YouTube and YouTube Music/playlists/<name>-videos.csv`.
+2. Copy the CSVs of the playlists you want into `PLAYLISTS_DIR` on the server, e.g.
+   from your PC: `scp "POG LAKE-videos.csv" you@server:/mnt/storage/playlists/`
+   (`playlists.csv` there is just the list of playlists; it's ignored).
+3. Within 10 minutes `playlist-import` starts downloading the songs (a few seconds
+   each, so a 400-song playlist takes about an hour) into `YOUTUBE_DIR` as
+   `Artist/Album/Title [video id].m4a`, with tags and a square cover, and makes a
+   Jellyfin playlist with the playlist's name, owned by the Jellyfin admin
+   (`JELLYFIN_ADMIN_USER`). Progress: `docker logs -f playlist-import`.
+4. `<name> - import status.txt` appears next to the CSV with the counts and the songs
+   that couldn't be downloaded (deleted or private videos).
+
+Songs are only ever added: to pick up songs you added on YouTube Music later, export
+again and replace the CSV. Delete a CSV to stop following that playlist; its songs and
+Jellyfin playlist stay. Keep the `[video id]` in the file names and leave these files
+out of Lidarr's Manual Import: that's how the importer knows a song is already there.
+
+### MeTube
+
+Paste a YouTube or YouTube Music link (a song, an album or a whole playlist), pick
+**Audio** and M4A or Opus (YouTube's own audio, not re-encoded). It saves to
+`YOUTUBE_DIR` as `Artist/Album/Track` (plain YouTube videos fall back to the channel
+name and `Singles`), and Jellyfin picks it up from there.
+
+### Lidarr
+
 Lidarr does for music what Sonarr and Radarr do for series and movies: you add artists,
 it finds their albums through Prowlarr's indexers, downloads them with qBittorrent (in
-its own `lidarr` category), and files them in `MUSIC_DIR` as `Artist/Album/`, tagged from
-MusicBrainz. Jellyfin's **Music** library (`/media/music`) picks new albums up as they
-arrive. Torrent indexers are thin for music unless you have a private music tracker, so
-YouTube is the second source:
+its own `lidarr` category), and files them in `MUSIC_DIR` as `Artist/Album/`, tagged
+from MusicBrainz. Public torrent indexers are thin for music unless you have a private
+music tracker.
 
-1. Open MeTube (`http://<server>:8081`), paste a YouTube or YouTube Music link (a song,
-   an album or a whole playlist), pick **Audio** and a format (Opus or M4A keep YouTube's
-   original audio without re-encoding), and add it.
-2. It saves to `YOUTUBE_DIR` as `Artist/Album/Track` (YouTube Music links carry artist
-   and album; plain YouTube videos fall back to the channel name and `Singles`).
-3. In Lidarr, **Wanted → Manual Import**, pick `/data/youtube` (your `YOUTUBE_DIR`
-   inside the apps), match the tracks and import. Lidarr moves them into `MUSIC_DIR`
-   with proper tags.
+### YouTube and the VPN
 
-MeTube runs outside the VPN on purpose: YouTube asks VPN addresses to "sign in to
-confirm you're not a bot". To put it behind the VPN anyway, see the comment above it in
-`docker-compose.yml`. If YouTube still asks, give MeTube your browser's YouTube cookies
-(its README explains how).
+MeTube and playlist-import run outside the VPN on purpose: YouTube asks VPN addresses
+to "sign in to confirm you're not a bot". To put MeTube behind the VPN anyway, see the
+comment above it in `docker-compose.yml`. If YouTube asks anyway, export your
+browser's YouTube cookies to a `cookies.txt` (with a cookies.txt browser extension)
+and put it in `config/playlist-import/` (and give it to MeTube in its settings).
+yt-dlp comes with MeTube's image: when YouTube changes something and downloads start
+failing, move both `metube` tags in `docker-compose.yml` to MeTube's latest release.
 
-**From Google / YouTube Music:** Google Takeout (YouTube and YouTube Music) gives your
-playlists as CSV files of video ids and your uploaded songs as files. Copy the uploads
-into `YOUTUBE_DIR` and import them like above; paste playlist links into MeTube.
+### Radio and mixes
 
-**Radio and mixes.** Jellyfin's **Instant Mix** (on any song, album or artist) plays
-similar music from your library. A music app makes it much nicer: **Finamp** (iOS and
-Android, free, offline downloads), **Symfonium** (Android, paid, smart radio) or
-**Feishin** (desktop). They sign in to Jellyfin like any other app, through Tailscale away
-from home.
+Jellyfin's **Instant Mix** (on any song, album, artist or playlist) plays similar music
+from your library. A music app makes it much nicer: **Finamp** (iOS and Android, free,
+offline downloads), **Symfonium** (Android, paid, smart radio) or **Feishin** (desktop).
+They sign in to Jellyfin like any other app, through Tailscale away from home.
 
 ---
 
