@@ -146,6 +146,14 @@ seed $T/radarr/config.xml   config/radarr/config.xml   xml "$PUID:$PGID"
 seed $T/lidarr/config.xml   config/lidarr/config.xml   xml "$PUID:$PGID"
 chown "$PUID:$PGID" config/metube config/playlist-import
 mkdir -p config/explo/config
+# Explo's settings are a mounted file; if the stack started before this file existed,
+# Docker made a folder in its place. Set that aside (with whatever Explo's web page
+# saved in it) and remove the container, so it starts again on the real file.
+if [ -d config/explo/.env ]; then
+  docker compose rm -sf explo >/dev/null 2>&1 || true
+  mv config/explo/.env "config/explo/folder-made-by-docker.$(date +%Y%m%d%H%M%S)" \
+    && say "config/explo/.env was a folder Docker made; set it aside"
+fi
 seed $T/explo/explo.env      config/explo/.env          raw "$PUID:$PGID"
 seed $T/prowlarr/config.xml config/prowlarr/config.xml xml "$PUID:$PGID"
 
