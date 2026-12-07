@@ -91,6 +91,7 @@ otherwise grows past 100 GB.
 | playlist-import | | | no, on purpose | YouTube Music playlists from Google Takeout -> Jellyfin playlists |
 | AudioMuse-AI | 8000 | admin | | Instant Mix by how songs sound ([Radio and mixes](#radio-and-mixes-audiomuse-ai)) |
 | Explo | 7288 | admin | | Weekly new-music playlist ([Discover Weekly](#discover-weekly-listenbrainz-and-explo)) |
+| Allstarr | 5274, settings 5275 | Jellyfin login | no | Search any song in Finamp / Feishin ([Any song](#any-song-from-finamp-or-feishin-allstarr)) |
 | Prowlarr | 9696 | admin | | Indexers for Sonarr, Radarr and Lidarr |
 | Bazarr | 6767 | admin | | Subtitles |
 | qBittorrent | 8080 | qBittorrent | yes, bound to the tunnel | Torrents |
@@ -430,10 +431,11 @@ library scan every day at 6:00.
 
 ## Music
 
-Three ways in, all ending up in Jellyfin's **Music** library:
+Four ways in, all ending up in Jellyfin's **Music** library:
 
 | | For | Saves to |
 |---|---|---|
+| **Allstarr** (`:5274`) | Any song, searched and played right in Finamp or Feishin; ♥ keeps it | `YOUTUBE_DIR/Allstarr` |
 | **playlist-import** | Your YouTube Music playlists, from Google Takeout | `YOUTUBE_DIR` |
 | **MeTube** (`:8081`) | A song, album or playlist you paste a link to | `YOUTUBE_DIR` |
 | **Lidarr** (`:8686`) | Whole artists' albums, kept up to date: torrents first, YouTube as a fallback | `MUSIC_DIR` |
@@ -543,6 +545,29 @@ put both in `.env` (`LISTENBRAINZ_USER`, `LISTENBRAINZ_TOKEN`) and run `bootstra
 again. The first playlist comes after about a week of plays. Explo's page,
 `http://<server>:7288` (admin login), runs it now, changes the day, or adds the
 Weekly Jams playlist (songs you already like).
+
+### Any song from Finamp or Feishin (Allstarr)
+
+Search for a song you don't have, play it, keep it if you like it, all without leaving
+the app. **Allstarr** sits between the app and Jellyfin:
+
+1. In **Finamp** or **Feishin**, use `http://<server>:5274` as the server instead of
+   `:8096` (through Tailscale away from home), same Jellyfin login. Everything works as
+   before: Allstarr passes it all through to Jellyfin.
+2. **Search** now also lists songs, albums and artists you don't have, from Tidal
+   through SquidWTF's public servers (no account; AAC 320 kbps).
+3. **Play** one and it downloads in a second or two and plays. It stays in a cache for
+   24 hours, then is deleted.
+4. **Favourite** it (♥) to keep it: it goes to `YOUTUBE_DIR/Allstarr` and shows up in
+   the Music library like any other song. Favouriting a whole album keeps all of it.
+
+Its settings are in `config/allstarr/.env`, or on its page, `http://<server>:5275`
+(Jellyfin admin login, LAN and Tailscale only): the source (Deezer or Qobuz with your
+own account instead of SquidWTF), FLAC instead of AAC, how long the cache lasts, or
+keeping every song you play (`STORAGE_MODE=Permanent`). `bootstrap.sh` fills in its
+Jellyfin link every run. Symfonium can't use it (it searches its own copy of the
+library, never the server). SquidWTF is a free community service, so it may be slow or
+down at times; MeTube and Lidarr still work then.
 
 A music app makes it all nicer: **Finamp** (iOS and Android, free, offline downloads),
 **Symfonium** (Android, paid) or **Feishin** (desktop: Windows, Mac, Linux). They sign
@@ -681,6 +706,7 @@ All the real work is theirs; please star and support their projects.
 | [MeTube](https://github.com/alexta69/metube), [yt-dlp](https://github.com/yt-dlp/yt-dlp) | YouTube downloads |
 | [AudioMuse-AI](https://github.com/NeptuneHub/AudioMuse-AI) and its [Jellyfin plugin](https://github.com/NeptuneHub/audiomuse-ai-plugin) by NeptuneHub | Sonic analysis, Instant Mix |
 | [Explo](https://github.com/LumePart/Explo) by LumePart; the [ListenBrainz plugin](https://github.com/lyarenei/jellyfin-plugin-listenbrainz) by lyarenei | Discover Weekly |
+| [Allstarr](https://github.com/SoPat712/allstarr) by SoPat712, after [octo-fiesta](https://github.com/V1ck3s/octo-fiesta) by V1ck3s; [Valkey](https://github.com/valkey-io/valkey) | Any song from Finamp and Feishin, its cache |
 | [Bazarr](https://github.com/morpheus65535/bazarr) | Subtitles |
 | [qBittorrent](https://github.com/qbittorrent/qBittorrent) | Torrents |
 | [gluetun](https://github.com/qdm12/gluetun) by qdm12 | The VPN container |

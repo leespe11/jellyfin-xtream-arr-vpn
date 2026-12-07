@@ -250,6 +250,42 @@ services:
       - 7288:7288
     restart: unless-stopped
 
+  # Allstarr: search any song from Finamp or Feishin. Point the app at port 5274 instead
+  # of Jellyfin's 8096 (same login): it passes everything through to Jellyfin and adds
+  # songs you don't have to the search results, from Tidal through SquidWTF's public
+  # servers (no account). Playing one downloads it into a 24-hour cache; favouriting it
+  # (♥) keeps it, in YOUTUBE_DIR/Allstarr, part of the Music library. Settings:
+  # config/allstarr/.env (bootstrap.sh fills in the Jellyfin link every run); its web
+  # page, port 5275 with your Jellyfin admin login, edits the same file. Outside the
+  # VPN: it answers on 8080, which qBittorrent has inside gluetun.
+  allstarr:
+    image: ghcr.io/sopat712/allstarr:2.0.5
+    container_name: allstarr
+    user: "${PUID}:${PGID}"
+    environment:
+      - TZ=${TZ}
+      - HOME=/tmp
+    volumes:
+      - ./config/allstarr/.env:/app/.env
+      - ./config/allstarr/cache:/app/cache
+      - ./config/allstarr/downloads:/app/downloads
+      - ${YOUTUBE_DIR:-/mnt/storage/youtube}/Allstarr:/app/downloads/kept
+    ports:
+      - 5274:8080          # for Finamp / Feishin
+      - 5275:5275          # its settings page
+    depends_on:
+      - allstarr-valkey
+    restart: unless-stopped
+
+  # Allstarr's cache (search results, lyrics); nothing else uses it.
+  allstarr-valkey:
+    image: valkey/valkey:8.1
+    container_name: allstarr-valkey
+    command: valkey-server --maxmemory 256mb --maxmemory-policy allkeys-lru --save 60 1
+    volumes:
+      - ./config/allstarr/valkey:/data
+    restart: unless-stopped
+
   bazarr:
     image: lscr.io/linuxserver/bazarr:v1.6.2-ls373
     container_name: bazarr

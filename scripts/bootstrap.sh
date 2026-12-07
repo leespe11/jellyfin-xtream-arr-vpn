@@ -10,6 +10,7 @@
 #   Prowlarr       login, Sonarr, Radarr and Lidarr
 #   AudioMuse-AI   Jellyfin link, first analysis (its Jellyfin plugin: with the others)
 #   ListenBrainz   the admin's plays to the ListenBrainz account; Explo's settings
+#   Allstarr       its Jellyfin link and who may open its settings page
 #   Bazarr         settings, Sonarr/Radarr/Jellyfin links, English profile
 #   Seerr          admin (your Jellyfin admin), libraries, Radarr/Sonarr, 6 am full scan
 #   cron           the nightly job, artwork shrinking, after-boot and the two watchdogs
@@ -119,9 +120,10 @@ step "Folders"
 # The media and download folders (and qBittorrent's incomplete folder). Only these
 # folders are chowned, never what's already in them.
 mkdir -p "$MOVIES_DIR" "$SERIES_DIR" "$MUSIC_DIR" "$TORRENTS_DIR/incomplete" "$TORRENTS_DIR/lidarr-youtube" \
-  "$YOUTUBE_DIR" "$YOUTUBE_DIR/Discover Weekly" "$PLAYLISTS_DIR"
+  "$YOUTUBE_DIR" "$YOUTUBE_DIR/Discover Weekly" "$YOUTUBE_DIR/Allstarr" "$PLAYLISTS_DIR"
 chown "$PUID:$PGID" "$MOVIES_DIR" "$SERIES_DIR" "$MUSIC_DIR" "$TORRENTS_DIR" "$TORRENTS_DIR/incomplete" \
-  "$TORRENTS_DIR/lidarr-youtube" "$YOUTUBE_DIR" "$YOUTUBE_DIR/Discover Weekly" "$PLAYLISTS_DIR"
+  "$TORRENTS_DIR/lidarr-youtube" "$YOUTUBE_DIR" "$YOUTUBE_DIR/Discover Weekly" "$YOUTUBE_DIR/Allstarr" \
+  "$PLAYLISTS_DIR"
 say "movies $MOVIES_DIR, series $SERIES_DIR, music $MUSIC_DIR, downloads $TORRENTS_DIR (as $MOVIES_PATH, $SERIES_PATH, $MUSIC_PATH, $TORRENTS_PATH in the apps)"
 say "YouTube downloads $YOUTUBE_DIR, playlist CSV drop folder $PLAYLISTS_DIR"
 mkdir -p config/{sonarr,radarr,lidarr,metube,playlist-import,prowlarr,bazarr/config,qbittorrent/qBittorrent,seerr,dispatcharr} \
@@ -145,16 +147,20 @@ seed $T/sonarr/config.xml   config/sonarr/config.xml   xml "$PUID:$PGID"
 seed $T/radarr/config.xml   config/radarr/config.xml   xml "$PUID:$PGID"
 seed $T/lidarr/config.xml   config/lidarr/config.xml   xml "$PUID:$PGID"
 chown "$PUID:$PGID" config/metube config/playlist-import
-mkdir -p config/explo/config
-# Explo's settings are a mounted file; if the stack started before this file existed,
-# Docker made a folder in its place. Set that aside (with whatever Explo's web page
-# saved in it) and remove the container, so it starts again on the real file.
-if [ -d config/explo/.env ]; then
-  docker compose rm -sf explo >/dev/null 2>&1 || true
-  mv config/explo/.env "config/explo/folder-made-by-docker.$(date +%Y%m%d%H%M%S)" \
-    && say "config/explo/.env was a folder Docker made; set it aside"
-fi
-seed $T/explo/explo.env      config/explo/.env          raw "$PUID:$PGID"
+mkdir -p config/explo/config config/allstarr/{cache,downloads/kept,valkey}
+chown "$PUID:$PGID" config/allstarr/cache config/allstarr/downloads config/allstarr/downloads/kept
+# Explo's and Allstarr's settings are mounted files; if the stack started before such a
+# file existed, Docker made a folder in its place. Set that aside (with whatever the
+# app's web page saved in it) and remove the container, so it starts on the real file.
+for app in explo allstarr; do
+  if [ -d "config/$app/.env" ]; then
+    docker compose rm -sf "$app" >/dev/null 2>&1 || true
+    mv "config/$app/.env" "config/$app/folder-made-by-docker.$(date +%Y%m%d%H%M%S)" \
+      && say "config/$app/.env was a folder Docker made; set it aside"
+  fi
+done
+seed $T/explo/explo.env       config/explo/.env          raw "$PUID:$PGID"
+seed $T/allstarr/allstarr.env config/allstarr/.env       raw "$PUID:$PGID"
 seed $T/prowlarr/config.xml config/prowlarr/config.xml xml "$PUID:$PGID"
 
 QCONF=config/qbittorrent/qBittorrent/qBittorrent.conf
@@ -632,12 +638,14 @@ step "ListenBrainz and Explo"
 # and the account (written in place: the container has that very file mounted).
 LB_USER=$(env_val LISTENBRAINZ_USER); LB_TOKEN=$(env_val LISTENBRAINZ_TOKEN)
 EXPLO_ENV=config/explo/.env
-explo_set() {  # key value: sets it in Explo's settings; EXPLO_CHANGED=true if it changed
-  [ "$(grep -m1 "^$1=" "$EXPLO_ENV" | cut -d= -f2-)" != "$2" ] || return 0
-  K=$1 V=$2 awk 'BEGIN { k = ENVIRON["K"]; v = ENVIRON["V"] }
+# file key value: sets it in an app's KEY=value settings file, written in place (the
+# container has that very file mounted); FILE_CHANGED=true if it changed
+file_set() {
+  [ "$(grep -m1 "^$2=" "$1" | cut -d= -f2-)" != "$3" ] || return 0
+  K=$2 V=$3 awk 'BEGIN { k = ENVIRON["K"]; v = ENVIRON["V"] }
       index($0, k "=") == 1 { if (!done) print k "=" v; done = 1; next } { print }
-      END { if (!done) print k "=" v }' "$EXPLO_ENV" > "$EXPLO_ENV.new" \
-    && cat "$EXPLO_ENV.new" > "$EXPLO_ENV" && rm -f "$EXPLO_ENV.new" && EXPLO_CHANGED=true
+      END { if (!done) print k "=" v }' "$1" > "$1.new" \
+    && cat "$1.new" > "$1" && rm -f "$1.new" && FILE_CHANGED=true
 }
 if ! $JELLYFIN_OK; then
   problem "listenbrainz, explo: skipped, Jellyfin isn't set up"
@@ -669,16 +677,39 @@ else
       fi
     fi
   fi
-  EXPLO_CHANGED=false
-  explo_set SYSTEM_USERNAME "$(env_val JELLYFIN_ADMIN_USER)"
-  explo_set API_KEY "$(jf_key Explo)"
-  explo_set LISTENBRAINZ_USER "$LB_USER"
-  explo_set LISTENBRAINZ_USER_TOKEN "$LB_TOKEN"
-  if $EXPLO_CHANGED; then
+  FILE_CHANGED=false
+  file_set "$EXPLO_ENV" SYSTEM_USERNAME "$(env_val JELLYFIN_ADMIN_USER)"
+  file_set "$EXPLO_ENV" API_KEY "$(jf_key Explo)"
+  file_set "$EXPLO_ENV" LISTENBRAINZ_USER "$LB_USER"
+  file_set "$EXPLO_ENV" LISTENBRAINZ_USER_TOKEN "$LB_TOKEN"
+  if $FILE_CHANGED; then
     docker compose restart explo >/dev/null && say "Explo's settings updated; restarted it" \
       || problem "explo: could not restart it"
   else
     say "Explo's settings already up to date"
+  fi
+fi
+
+# ---------------------------------------------------------------------------------
+step "Allstarr"
+# Search any song from Finamp or Feishin. Its settings file gets an API key Jellyfin
+# makes for it, the admin whose library it searches, and LAN_SUBNETS (who may open its
+# settings page), every run, like Explo's.
+ALLSTARR_ENV=config/allstarr/.env
+if ! $JELLYFIN_OK; then
+  problem "allstarr: skipped, Jellyfin isn't set up"
+elif [ ! -f "$ALLSTARR_ENV" ]; then
+  problem "allstarr: $ALLSTARR_ENV is missing"
+else
+  FILE_CHANGED=false
+  file_set "$ALLSTARR_ENV" JELLYFIN_API_KEY "$(jf_key Allstarr)"
+  file_set "$ALLSTARR_ENV" JELLYFIN_USER_ID "$(jf GET /Users/Me | jq -r .Id)"
+  file_set "$ALLSTARR_ENV" ADMIN_TRUSTED_SUBNETS "$(env_val LAN_SUBNETS)"
+  if $FILE_CHANGED; then
+    docker compose restart allstarr >/dev/null && say "Allstarr's settings updated; restarted it" \
+      || problem "allstarr: could not restart it"
+  else
+    say "Allstarr's settings already up to date"
   fi
 fi
 
@@ -817,5 +848,8 @@ Left to do by hand, in this order:
  11. Discover Weekly: put your ListenBrainz account in .env (LISTENBRAINZ_USER and
      LISTENBRAINZ_TOKEN, from listenbrainz.org -> Settings) and run this again. After
      a week of plays, Explo (http://$HOST:7288) makes the playlist every Tuesday.
+ 12. Any song: in Finamp or Feishin, use http://$HOST:5274 as the server instead of
+     :8096 (same login). Search then finds songs you don't have too: play one to hear
+     it, favourite it to keep it. Its settings: http://$HOST:5275 (login $JF_USER).
 EOF
 [ ${#PROBLEMS[@]} -eq 0 ]
