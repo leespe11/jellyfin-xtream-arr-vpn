@@ -22,5 +22,9 @@
   {
     "name": "Xtream Library",
     "guid": "63ba5fcd-c8ce-421a-83e8-ba0b11030d53"
+  },
+  {
+    "name": "AudioMuse AI",
+    "guid": "e3831be1-c025-4ebc-bc79-121ad0dfc4e1"
   }
 ]

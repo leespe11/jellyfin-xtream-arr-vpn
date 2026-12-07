@@ -28,5 +28,10 @@
     "Name": "Moonfin",
     "Url": "https://raw.githubusercontent.com/Moonfin-Client/Plugin/refs/heads/master/manifest.json",
     "Enabled": true
+  },
+  {
+    "Name": "AudioMuse AI",
+    "Url": "https://raw.githubusercontent.com/NeptuneHub/audiomuse-ai-plugin/master/manifest.json",
+    "Enabled": true
   }
 ]

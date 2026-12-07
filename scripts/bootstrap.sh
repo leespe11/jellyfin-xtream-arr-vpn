@@ -8,6 +8,7 @@
 #                  size limits, quality profiles, naming and media management
 #   Lidarr         login, music root folder, qBittorrent, naming and media management
 #   Prowlarr       login, Sonarr, Radarr and Lidarr
+#   AudioMuse-AI   Jellyfin link, first analysis (its Jellyfin plugin: with the others)
 #   Bazarr         settings, Sonarr/Radarr/Jellyfin links, English profile
 #   Seerr          admin (your Jellyfin admin), libraries, Radarr/Sonarr, 6 am full scan
 #   cron           the nightly job, artwork shrinking, after-boot and the two watchdogs
@@ -58,7 +59,8 @@ for v in PUID PGID DATA_ROOT MOVIES_DIR SERIES_DIR MUSIC_DIR TORRENTS_DIR YOUTUB
          ADMIN_USER ADMIN_PASSWORD \
          JELLYFIN_ADMIN_USER JELLYFIN_ADMIN_PASSWORD DISPATCHARR_ADMIN_USER DISPATCHARR_ADMIN_PASSWORD \
          QBIT_USERNAME QBIT_PASSWORD SONARR_API_KEY RADARR_API_KEY LIDARR_API_KEY PROWLARR_API_KEY BAZARR_API_KEY \
-         SEERR_API_KEY QBIT_API_KEY DISPATCHARR_XC_USER DISPATCHARR_XC_PASSWORD QUALITY_PROFILE QUALITIES X265_SCORE; do
+         SEERR_API_KEY QBIT_API_KEY DISPATCHARR_XC_USER DISPATCHARR_XC_PASSWORD QUALITY_PROFILE QUALITIES X265_SCORE \
+         AUDIOMUSE_DB_PASSWORD AUDIOMUSE_API_TOKEN AUDIOMUSE_JWT_SECRET; do
   [ -n "$(env_val "$v")" ] || missing+=("$v")
 done
 [ ${#missing[@]} -eq 0 ] || { echo "empty in .env: ${missing[*]} (fill them in; generate-env.sh fills in logins, keys and folders)"; exit 1; }
@@ -115,9 +117,10 @@ say "ok"
 step "Folders"
 # The media and download folders (and qBittorrent's incomplete folder). Only these
 # folders are chowned, never what's already in them.
-mkdir -p "$MOVIES_DIR" "$SERIES_DIR" "$MUSIC_DIR" "$TORRENTS_DIR/incomplete" "$YOUTUBE_DIR" "$PLAYLISTS_DIR"
-chown "$PUID:$PGID" "$MOVIES_DIR" "$SERIES_DIR" "$MUSIC_DIR" "$TORRENTS_DIR" "$TORRENTS_DIR/incomplete" \
+mkdir -p "$MOVIES_DIR" "$SERIES_DIR" "$MUSIC_DIR" "$TORRENTS_DIR/incomplete" "$TORRENTS_DIR/lidarr-youtube" \
   "$YOUTUBE_DIR" "$PLAYLISTS_DIR"
+chown "$PUID:$PGID" "$MOVIES_DIR" "$SERIES_DIR" "$MUSIC_DIR" "$TORRENTS_DIR" "$TORRENTS_DIR/incomplete" \
+  "$TORRENTS_DIR/lidarr-youtube" "$YOUTUBE_DIR" "$PLAYLISTS_DIR"
 say "movies $MOVIES_DIR, series $SERIES_DIR, music $MUSIC_DIR, downloads $TORRENTS_DIR (as $MOVIES_PATH, $SERIES_PATH, $MUSIC_PATH, $TORRENTS_PATH in the apps)"
 say "YouTube downloads $YOUTUBE_DIR, playlist CSV drop folder $PLAYLISTS_DIR"
 mkdir -p config/{sonarr,radarr,lidarr,metube,playlist-import,prowlarr,bazarr/config,qbittorrent/qBittorrent,seerr,dispatcharr} \
@@ -434,31 +437,82 @@ done
 # ---------------------------------------------------------------------------------
 step "Lidarr"
 # Music: the MUSIC_PATH root folder with Lidarr's own quality and metadata profiles
-# (MUSIC_QUALITY_PROFILE in .env picks the quality one), qBittorrent, naming and media
-# management from templates/lidarr/settings.json. Jellyfin picks new albums up through
-# the Music library's real-time monitoring (and the 4:30 scan).
+# (MUSIC_QUALITY_PROFILE in .env picks the quality one; followed every run), qBittorrent,
+# naming and media management from templates/lidarr/settings.json. Then YouTube as a
+# second source through the Tubifarry plugin: torrents stay first (higher qualities win,
+# and the YouTube indexer has the lowest priority), YouTube fills in what torrents don't
+# have. Jellyfin picks new albums up through the Music library's real-time monitoring.
 if ! wait_for http://localhost:8686/ping 300; then
   problem "lidarr didn't start"
 elif arr_login lidarr; then
   if S=$(render $T/lidarr/settings.json json); then
-    if arr lidarr GET rootfolder | jq -e --arg p "$MUSIC_PATH" 'any(.[]; .path == $p)' >/dev/null; then
-      say "root folder $MUSIC_PATH already there"
+    want=$(env_val MUSIC_QUALITY_PROFILE); want=${want:-Any}
+    qp=$(arr lidarr GET qualityprofile | jq -r --arg n "$want" '(map(select(.name == $n)) + .)[0].id // empty')
+    mp=$(arr lidarr GET metadataprofile | jq -r '(map(select(.name == "Standard")) + .)[0].id // empty')
+    root=$(arr lidarr GET rootfolder | jq -c --arg p "$MUSIC_PATH" '.[] | select(.path == $p)' | head -1)
+    if [ -z "$qp" ] || [ -z "$mp" ]; then
+      problem "lidarr: could not read its quality and metadata profiles"
+    elif [ -z "$root" ]; then
+      jq -n --arg p "$MUSIC_PATH" --argjson qp "$qp" --argjson mp "$mp" '{name: "Music", path: $p,
+          defaultQualityProfileId: $qp, defaultMetadataProfileId: $mp, defaultMonitorOption: "all",
+          defaultNewItemMonitorOption: "all", defaultTags: []}' \
+        | arr lidarr POST rootfolder @- >/dev/null \
+        && say "added root folder $MUSIC_PATH (quality profile $want)" \
+        || problem "lidarr: could not add root folder $MUSIC_PATH"
+    elif [ "$(jq -r .defaultQualityProfileId <<<"$root")" != "$qp" ]; then
+      jq --argjson qp "$qp" '.defaultQualityProfileId = $qp' <<<"$root" \
+        | arr lidarr PUT "rootfolder/$(jq -r .id <<<"$root")" @- >/dev/null \
+        && say "new artists now get quality profile $want" || problem "lidarr: could not set the root folder's profile"
     else
-      want=$(env_val MUSIC_QUALITY_PROFILE); want=${want:-Standard}
-      qp=$(arr lidarr GET qualityprofile | jq -r --arg n "$want" '(map(select(.name == $n)) + .)[0].id // empty')
-      mp=$(arr lidarr GET metadataprofile | jq -r '(map(select(.name == "Standard")) + .)[0].id // empty')
-      if [ -z "$qp" ] || [ -z "$mp" ]; then
-        problem "lidarr: could not read its quality and metadata profiles"
-      else
-        jq -n --arg p "$MUSIC_PATH" --argjson qp "$qp" --argjson mp "$mp" '{name: "Music", path: $p,
-            defaultQualityProfileId: $qp, defaultMetadataProfileId: $mp, defaultMonitorOption: "all",
-            defaultNewItemMonitorOption: "all", defaultTags: []}' \
-          | arr lidarr POST rootfolder @- >/dev/null \
-          && say "added root folder $MUSIC_PATH (quality profile $want)" \
-          || problem "lidarr: could not add root folder $MUSIC_PATH"
-      fi
+      say "root folder $MUSIC_PATH already there (quality profile $want)"
     fi
     arr_add lidarr downloadclient "$(jq -c .downloadClient <<<"$S")"
+
+    # Tubifarry: installed from its GitHub releases by Lidarr itself, then a restart.
+    tubifarry() { arr lidarr GET system/plugins | jq -e 'any(.[]; (.name // "" | test("tubifarry"; "i"))
+                    or (.githubUrl // "" | test("TypNull/Tubifarry"; "i")))' >/dev/null; }
+    if ! tubifarry; then
+      cmd=$(arr lidarr POST command '{"name":"InstallPlugin","githubUrl":"https://github.com/TypNull/Tubifarry"}' | jq -r '.id // empty')
+      st=
+      for _ in $(seq 60); do
+        [ -n "$cmd" ] || break
+        st=$(arr lidarr GET "command/$cmd" | jq -r '.status // empty')
+        case $st in completed|failed|aborted) break ;; esac
+        sleep 5
+      done
+      if [ "$st" = completed ]; then
+        say "installed the Tubifarry plugin; restarting Lidarr"
+        docker compose restart lidarr >/dev/null
+        sleep 10
+        wait_for http://localhost:8686/ping 300 || problem "lidarr didn't come back after installing Tubifarry"
+      else
+        problem "lidarr: could not install Tubifarry (${st:-no answer}; System -> Plugins shows why)"
+      fi
+    fi
+    if tubifarry; then
+      # Lidarr adds a plugin's new protocol to delay profiles as not allowed; allow
+      # YouTube, after torrents.
+      while IFS= read -r dp; do
+        new=$(jq -c '.items |= (if any(.[]; .protocol == "YoutubeDownloadProtocol")
+              then map(if .protocol == "YoutubeDownloadProtocol" then .allowed = true else . end)
+              else . + [{name: "Youtube", protocol: "YoutubeDownloadProtocol", allowed: true, delay: 0}] end)' <<<"$dp")
+        [ "$new" = "$dp" ] && continue
+        arr lidarr PUT "delayprofile/$(jq -r .id <<<"$dp")" "$new" >/dev/null \
+          && say "delay profile: YouTube allowed (after torrents)" || problem "lidarr: could not allow YouTube in the delay profile"
+      done < <(arr lidarr GET delayprofile | jq -c '.[]')
+      # Its YouTube indexer and download client, built from Lidarr's own schema.
+      yt=$(arr lidarr GET indexer/schema | jq -c '[.[] | select(.implementationName == "Youtube")][0] // empty
+            | .name = "YouTube" | .priority = 50 | .enableRss = false
+            | .enableAutomaticSearch = true | .enableInteractiveSearch = true
+            | .fields |= map(if .name == "trustedSessionGeneratorUrl" then .value = "http://bgutil:4416" else . end)')
+      [ -n "$yt" ] && arr_add lidarr indexer "$yt" || problem "lidarr: Tubifarry's YouTube indexer isn't in its list"
+      yt=$(arr lidarr GET downloadclient/schema | jq -c --arg p "$TORRENTS_PATH/lidarr-youtube" \
+            '[.[] | select(.implementationName == "Youtube")][0] // empty
+            | .name = "YouTube" | .enable = true | .priority = 1
+            | .fields |= map(if .name == "downloadPath" then .value = $p
+                             elif .name == "trustedSessionGeneratorUrl" then .value = "http://bgutil:4416" else . end)')
+      [ -n "$yt" ] && arr_add lidarr downloadclient "$yt" || problem "lidarr: Tubifarry's YouTube download client isn't in its list"
+    fi
     for section in naming mediamanagement downloadclient; do
       jq -s '.[0] * .[1]' <(arr lidarr GET "config/$section") <(jq ".config.$section" <<<"$S") \
         | arr lidarr PUT "config/$section" @- >/dev/null \
@@ -466,6 +520,45 @@ elif arr_login lidarr; then
     done
   else
     problem "lidarr: template"
+  fi
+fi
+
+# ---------------------------------------------------------------------------------
+step "AudioMuse-AI"
+# Its Jellyfin link (the admin user and an API key Jellyfin makes for it) goes in
+# through its own API, so it works whether or not AudioMuse started before Jellyfin
+# had the key. Then, the first time, the analysis of the Music library starts.
+AM=http://localhost:8000
+am() {  # method path [body]
+  curl -fsS -X "$1" -H "Authorization: Bearer $(env_val AUDIOMUSE_API_TOKEN)" \
+    -H 'Content-Type: application/json' ${3:+-d "$3"} "$AM$2"
+}
+say "waiting for AudioMuse-AI (its first start downloads its models and takes a few minutes)"
+if ! wait_for "$AM/" 900; then
+  problem "AudioMuse-AI didn't start (docker logs audiomuse; its CPU needs AVX2 unless AUDIOMUSE_VARIANT=-noavx2)"
+elif ! $JELLYFIN_OK; then
+  problem "audiomuse: skipped, Jellyfin isn't set up"
+elif ! servers=$(am GET /api/servers); then
+  problem "audiomuse: its API didn't answer (check AUDIOMUSE_API_TOKEN in .env)"
+else
+  default=$(jq -c '.servers[] | select(.is_default)' <<<"$servers" | head -1)
+  if [ "$(jq -r '.server_type // empty' <<<"$default")" = jellyfin ] \
+     && [ -n "$(jq -r '.creds.token // empty' <<<"$default")" ] \
+     && [ -n "$(jq -r '.creds.user_id // empty' <<<"$default")" ]; then
+    say "Jellyfin already linked"
+  else
+    body=$(jq -n --arg u "$(jf GET /Users/Me | jq -r .Id)" --arg k "$(jf_key AudioMuse)" \
+      '{name: "Jellyfin", server_type: "jellyfin", music_libraries: "Music", make_default: true,
+        creds: {url: "http://gluetun:8096", user_id: $u, token: $k}}')
+    if [ -n "$default" ]; then
+      am PUT "/api/servers/$(jq -r .server_id <<<"$default")" "$(jq -c 'del(.name, .make_default)' <<<"$body")" >/dev/null
+    else
+      am POST /api/servers "$body" >/dev/null
+    fi && say "linked Jellyfin (admin $(env_val JELLYFIN_ADMIN_USER))" \
+       && { am POST /api/analysis/start '{}' >/dev/null \
+              && say "started the first analysis of the Music library (hours; the AudioMuse page shows progress)" \
+              || say "start the analysis on its page (Analysis and Clustering)"; } \
+       || problem "audiomuse: could not link Jellyfin"
   fi
 fi
 
@@ -598,5 +691,8 @@ Left to do by hand, in this order:
   9. Music: drop YouTube Music playlist CSVs from Google Takeout in $PLAYLISTS_DIR
      (each becomes a Jellyfin playlist); paste single songs or albums in MeTube
      (http://$HOST:8081, pick Audio); add artists in Lidarr (http://$HOST:8686).
+ 10. AudioMuse-AI (http://$HOST:8000, login $ADMIN_USER): let the first analysis
+     finish (hours). If its page opens on the Setup Wizard, click through it: Jellyfin
+     is already filled in. Instant Mix in Jellyfin, Finamp or Feishin then uses it.
 EOF
 [ ${#PROBLEMS[@]} -eq 0 ]

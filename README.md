@@ -85,9 +85,11 @@ otherwise grows past 100 GB.
 | Jellyfin | 8096 | Jellyfin admin | yes | Movies, series, Live TV |
 | Seerr | 5055 | Jellyfin admin | | Requests, discovery |
 | Sonarr / Radarr | 8989 / 7878 | admin | | Series / movie downloads |
-| Lidarr | 8686 | admin | | Music downloads and library |
+| Lidarr | 8686 | admin | | Music downloads and library (torrents, then YouTube via Tubifarry) |
+| bgutil | (internal) | | | YouTube tokens for Lidarr's YouTube source |
 | MeTube | 8081 | | no, on purpose (see [Music](#music)) | YouTube / YouTube Music downloads (yt-dlp) |
 | playlist-import | | | no, on purpose | YouTube Music playlists from Google Takeout -> Jellyfin playlists |
+| AudioMuse-AI | 8000 | admin | | Instant Mix by how songs sound ([Radio and mixes](#radio-and-mixes-audiomuse-ai)) |
 | Prowlarr | 9696 | admin | | Indexers for Sonarr, Radarr and Lidarr |
 | Bazarr | 6767 | admin | | Subtitles |
 | qBittorrent | 8080 | qBittorrent | yes, bound to the tunnel | Torrents |
@@ -261,7 +263,7 @@ All in `.env`; `.env.example` explains each one. The ones you're most likely to 
 | `QUALITY_PROFILE` | `HD-1080p` | The profile Seerr requests with |
 | `QUALITIES` | `WEBDL-1080p,WEBRip-1080p,Bluray-1080p,HDTV-1080p` | What it accepts, as one group |
 | `X265_SCORE` | `-100` | Below 0 skips x265/HEVC releases, `0` accepts them |
-| `MUSIC_QUALITY_PROFILE` | `Standard` | Lidarr's profile for new artists: `Standard`, `Lossless` or `Any` |
+| `MUSIC_QUALITY_PROFILE` | `Any` | Lidarr's profile for new artists: `Any` (best available, YouTube as a fallback), `Standard` (MP3 only, no YouTube) or `Lossless` |
 | `QUALITY_PROFILE_4K` | `Ultra-HD` | A second profile, picked per request; empty = none |
 | `QUALITIES_4K`, `X265_SCORE_4K` | 2160p WEB-DL, WEBRip, Bluray, HDTV; `0` | Same for the 4K profile (most 4K releases are x265) |
 | `LIVETV_SORT_BY` | `name` | `name`, `group` or `dispatcharr` |
@@ -432,7 +434,7 @@ Three ways in, all ending up in Jellyfin's **Music** library:
 |---|---|---|
 | **playlist-import** | Your YouTube Music playlists, from Google Takeout | `YOUTUBE_DIR` |
 | **MeTube** (`:8081`) | A song, album or playlist you paste a link to | `YOUTUBE_DIR` |
-| **Lidarr** (`:8686`) | Whole artists' albums from torrents, kept up to date | `MUSIC_DIR` |
+| **Lidarr** (`:8686`) | Whole artists' albums, kept up to date: torrents first, YouTube as a fallback | `MUSIC_DIR` |
 
 ### Your YouTube Music playlists
 
@@ -464,11 +466,22 @@ name and `Singles`), and Jellyfin picks it up from there.
 
 ### Lidarr
 
-Lidarr does for music what Sonarr and Radarr do for series and movies: you add artists,
-it finds their albums through Prowlarr's indexers, downloads them with qBittorrent (in
-its own `lidarr` category), and files them in `MUSIC_DIR` as `Artist/Album/`, tagged
-from MusicBrainz. Public torrent indexers are thin for music unless you have a private
-music tracker.
+Lidarr does for music what Sonarr and Radarr do for series and movies: you add artists
+(its search covers all of MusicBrainz), it finds their albums, downloads them and files
+them in `MUSIC_DIR` as `Artist/Album/`, tagged from MusicBrainz. It has two sources:
+
+1. **Torrents** first: Prowlarr's indexers and qBittorrent (in its own `lidarr`
+   category), usually MP3 320 or FLAC.
+2. **YouTube** when torrents come up empty, through the
+   [Tubifarry](https://github.com/TypNull/Tubifarry) plugin (`bootstrap.sh` installs it
+   and adds its YouTube indexer and download client). YouTube has nearly everything,
+   remixes included, at ~128 kbps AAC.
+
+Torrents stay first because Lidarr picks the best quality it finds, and the YouTube
+indexer has the lowest priority for the rest. That needs `MUSIC_QUALITY_PROFILE=Any`:
+Lidarr's `Standard` profile takes only MP3, so it would never use YouTube. Tubifarry's
+YouTube requests go out from your home connection, with tokens from the `bgutil`
+container so YouTube takes them for a browser.
 
 ### YouTube and the VPN
 
@@ -480,12 +493,30 @@ and put it in `config/playlist-import/` (and give it to MeTube in its settings).
 yt-dlp comes with MeTube's image: when YouTube changes something and downloads start
 failing, move both `metube` tags in `docker-compose.yml` to MeTube's latest release.
 
-### Radio and mixes
+### Radio and mixes (AudioMuse-AI)
 
-Jellyfin's **Instant Mix** (on any song, album, artist or playlist) plays similar music
-from your library. A music app makes it much nicer: **Finamp** (iOS and Android, free,
-offline downloads), **Symfonium** (Android, paid, smart radio) or **Feishin** (desktop).
-They sign in to Jellyfin like any other app, through Tailscale away from home.
+Jellyfin's own **Instant Mix** only matches genre tags, and songs from YouTube have none.
+**AudioMuse-AI** listens to every song in the Music library instead (tempo, energy,
+mood, timbre) and, through its Jellyfin plugin, takes over Instant Mix and the "More
+like this" rows: start a mix from any song, album, artist or playlist in Jellyfin,
+Finamp, Feishin or Symfonium and it plays songs that *sound* alike.
+
+- **First run:** `bootstrap.sh` links it to Jellyfin and starts the analysis. It takes
+  hours for a big library (a few seconds a song); mixes get better as it goes. After
+  that the plugin analyzes new songs every night (Jellyfin -> Dashboard -> Scheduled
+  Tasks -> AudioMuse AI).
+- **Its own page**, `http://<server>:8000` (admin login): playlists it groups by sound,
+  a map of your library, a path between two songs, and "play me something like..."
+  playlists you can send to Jellyfin. If it opens on the Setup Wizard, click through:
+  Jellyfin is already filled in.
+- **Needs** a 4-core CPU and 8 GB of RAM or more; CPUs without AVX2 (before ~2015) get
+  the `-noavx2` image (`AUDIOMUSE_VARIANT`, set by `generate-env.sh`).
+
+It only mixes what you already have; to find new music, see Lidarr above.
+
+A music app makes it all nicer: **Finamp** (iOS and Android, free, offline downloads),
+**Symfonium** (Android, paid) or **Feishin** (desktop: Windows, Mac, Linux). They sign
+in to Jellyfin like any other app, through Tailscale away from home.
 
 ---
 
@@ -616,8 +647,9 @@ All the real work is theirs; please star and support their projects.
 | [Wholphin](https://github.com/damontecres/Wholphin) by damontecres | Fire TV / Android TV app and its Jellyfin plugin |
 | [Seerr](https://github.com/seerr-team/seerr) | Requests and discovery |
 | [Sonarr](https://github.com/Sonarr/Sonarr), [Radarr](https://github.com/Radarr/Radarr), [Prowlarr](https://github.com/Prowlarr/Prowlarr) | Series, movies, indexers |
-| [Lidarr](https://github.com/Lidarr/Lidarr) | Music |
+| [Lidarr](https://github.com/Lidarr/Lidarr), [Tubifarry](https://github.com/TypNull/Tubifarry), [bgutil-ytdlp-pot-provider](https://github.com/Brainicism/bgutil-ytdlp-pot-provider) | Music, its YouTube source |
 | [MeTube](https://github.com/alexta69/metube), [yt-dlp](https://github.com/yt-dlp/yt-dlp) | YouTube downloads |
+| [AudioMuse-AI](https://github.com/NeptuneHub/AudioMuse-AI) and its [Jellyfin plugin](https://github.com/NeptuneHub/audiomuse-ai-plugin) by NeptuneHub | Sonic analysis, Instant Mix |
 | [Bazarr](https://github.com/morpheus65535/bazarr) | Subtitles |
 | [qBittorrent](https://github.com/qbittorrent/qBittorrent) | Torrents |
 | [gluetun](https://github.com/qdm12/gluetun) by qdm12 | The VPN container |

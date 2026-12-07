@@ -127,6 +127,8 @@ done
 once PUID "$( [ -n "$owner" ] && id -u "$owner" || echo 1000)"
 once PGID "$( [ -n "$owner" ] && id -g "$owner" || echo 1000)"
 [ "$(env_val PUID)" != 0 ] || echo "  note: PUID in .env is 0, so the media files will belong to root"
+# AudioMuse-AI's normal image needs a CPU with AVX2 (most since 2015); others get -noavx2.
+grep -qw avx2 /proc/cpuinfo 2>/dev/null && once AUDIOMUSE_VARIANT "" || once AUDIOMUSE_VARIANT -noavx2
 
 # ---- VPN ---------------------------------------------------------------------------------
 # What each provider needs, per gluetun's wiki (setup/providers):
@@ -257,7 +259,10 @@ default QBIT_USERNAME "$(env_val ADMIN_USER)"
 default QBIT_PASSWORD "$(env_val ADMIN_PASSWORD)"
 
 # ---- Keys the apps use with each other -----------------------------------------------------
+[ -n "$(env_val AUDIOMUSE_DB_PASSWORD)" ] || [ ! -d config/audiomuse/db/base ] \
+  || echo "  note: AudioMuse's database already exists but AUDIOMUSE_DB_PASSWORD is empty; a new one won't open it (delete config/audiomuse/ to start AudioMuse over)"
 for name in SONARR_API_KEY RADARR_API_KEY LIDARR_API_KEY PROWLARR_API_KEY BAZARR_API_KEY SEERR_API_KEY QBIT_API_KEY \
+            AUDIOMUSE_DB_PASSWORD AUDIOMUSE_API_TOKEN AUDIOMUSE_JWT_SECRET \
             DISPATCHARR_XC_USER DISPATCHARR_XC_PASSWORD; do
   [ -z "$(env_val "$name")" ] || continue
   value=$(existing_key "$name")
@@ -268,6 +273,7 @@ for name in SONARR_API_KEY RADARR_API_KEY LIDARR_API_KEY PROWLARR_API_KEY BAZARR
   case $name in
     SEERR_API_KEY)           value=$(random_string 48) ;;
     QBIT_API_KEY)            value=qbt_$(random_string 28) ;;
+    AUDIOMUSE_*)             value=$(random_string 40) ;;
     DISPATCHARR_XC_USER)     value=streamer ;;
     DISPATCHARR_XC_PASSWORD) value=$(random_string 24) ;;
     *)                       value=$(random_hex 32) ;;

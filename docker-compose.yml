@@ -102,6 +102,14 @@ services:
       - 8686:8686
     restart: unless-stopped
 
+  # Makes the tokens YouTube wants from a "real browser", for Lidarr's YouTube source
+  # (Tubifarry). Only Lidarr talks to it (http://bgutil:4416); no port is published.
+  bgutil:
+    image: brainicism/bgutil-ytdlp-pot-provider:2.0.2-node
+    container_name: bgutil
+    init: true
+    restart: unless-stopped
+
   # yt-dlp with a web page: paste a YouTube / YouTube Music link (song, album, playlist),
   # pick Audio, and it lands in YOUTUBE_DIR, sorted Artist/Album/, which is part of
   # Jellyfin's Music library. Not behind the VPN on purpose: YouTube asks VPN
@@ -152,6 +160,67 @@ services:
       - ${YOUTUBE_DIR:-/mnt/storage/youtube}:/media/youtube
     healthcheck:
       disable: true
+    restart: unless-stopped
+
+  # AudioMuse-AI: listens to every song in Jellyfin's Music library (tempo, energy, mood,
+  # timbre) so Instant Mix and "More like this" pick songs that sound alike, through its
+  # Jellyfin plugin. Web page on 8000 (admin login) for clustered playlists, the music
+  # map, "play me something like...". bootstrap.sh gives it a Jellyfin API key through
+  # its API. These settings are read on its first start only; after that they live in
+  # its database (web page -> Administration -> Setup Wizard).
+  # AUDIOMUSE_VARIANT is -noavx2 on CPUs without AVX2 (generate-env.sh checks).
+  audiomuse:
+    image: ghcr.io/neptunehub/audiomuse-ai:3.8.0${AUDIOMUSE_VARIANT:-}
+    container_name: audiomuse
+    environment: &audiomuse-env
+      TZ: ${TZ}
+      SERVICE_TYPE: flask
+      POSTGRES_USER: audiomuse
+      POSTGRES_PASSWORD: ${AUDIOMUSE_DB_PASSWORD}
+      POSTGRES_DB: audiomusedb
+      POSTGRES_HOST: audiomuse-db
+      POSTGRES_PORT: "5432"
+      TEMP_DIR: /app/temp_audio
+      MEDIASERVER_TYPE: jellyfin
+      JELLYFIN_URL: http://gluetun:8096
+      MUSIC_LIBRARIES: Music
+      AUTH_ENABLED: "true"
+      AUDIOMUSE_USER: ${ADMIN_USER}
+      AUDIOMUSE_PASSWORD: ${ADMIN_PASSWORD}
+      API_TOKEN: ${AUDIOMUSE_API_TOKEN}
+      JWT_SECRET: ${AUDIOMUSE_JWT_SECRET}
+    volumes:
+      - ./config/audiomuse/temp-flask:/app/temp_audio
+      - ./config/audiomuse/plugins-flask:/app/plugin/installed
+    depends_on:
+      - audiomuse-db
+    ports:
+      - 8000:8000
+    restart: unless-stopped
+
+  audiomuse-worker:
+    image: ghcr.io/neptunehub/audiomuse-ai:3.8.0${AUDIOMUSE_VARIANT:-}
+    container_name: audiomuse-worker
+    environment:
+      <<: *audiomuse-env
+      SERVICE_TYPE: worker
+    volumes:
+      - ./config/audiomuse/temp-worker:/app/temp_audio
+      - ./config/audiomuse/plugins-worker:/app/plugin/installed
+    depends_on:
+      - audiomuse-db
+    restart: unless-stopped
+
+  audiomuse-db:
+    image: postgres:15.20-alpine
+    container_name: audiomuse-db
+    environment:
+      TZ: ${TZ}
+      POSTGRES_USER: audiomuse
+      POSTGRES_PASSWORD: ${AUDIOMUSE_DB_PASSWORD}
+      POSTGRES_DB: audiomusedb
+    volumes:
+      - ./config/audiomuse/db:/var/lib/postgresql/data
     restart: unless-stopped
 
   bazarr:
