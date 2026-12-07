@@ -288,8 +288,14 @@ else
     if [ $added -gt 0 ]; then
       say "restarting Jellyfin to load the new plugins"
       docker compose restart jellyfin >/dev/null
-      sleep 10
-      wait_for "$JF/System/Info/Public" 600 && jf_login || { problem "Jellyfin didn't come back after the restart"; JELLYFIN_OK=false; }
+      # It answers before it's ready and may drop the next connection, so sign in again
+      # until that works.
+      back=false
+      for _ in $(seq 40); do
+        sleep 5
+        wait_for "$JF/System/Info/Public" 600 && jf_login 2>/dev/null && { back=true; break; }
+      done
+      $back || { problem "Jellyfin didn't come back after the restart"; JELLYFIN_OK=false; }
     fi
   fi
 fi
@@ -335,8 +341,19 @@ fi
 arr() {  # app method path [body, or @- for stdin]
   local port ver
   case $1 in sonarr) port=8989 ver=v3 ;; radarr) port=7878 ver=v3 ;; lidarr) port=8686 ver=v1 ;; prowlarr) port=9696 ver=v1 ;; esac
-  curl -fsS -X "$2" -H "X-Api-Key: $(env_val "${1^^}_API_KEY")" -H 'Content-Type: application/json' \
+  curl "${ARR_FAIL:--f}" -sS -X "$2" -H "X-Api-Key: $(env_val "${1^^}_API_KEY")" -H 'Content-Type: application/json' \
     ${4:+--data-binary "$4"} "http://localhost:$port/api/$ver/$3"
+}
+# curl before 7.76 can't keep the body of an error answer; it then just fails.
+curl --help all 2>/dev/null | grep -q -- --fail-with-body && BODYFAIL=--fail-with-body || BODYFAIL=-f
+arr_error() {  # an app's error answer: its validation messages, else the answer itself
+  jq -r 'if type == "array" then [.[] | .errorMessage // empty] | join("; ")
+         else .message // tostring end' <<<"$1" 2>/dev/null || printf '%s' "$1"
+}
+arr_put() {  # app path json: saves a changed setting, reporting why the app refuses it
+  local out
+  out=$(ARR_FAIL=$BODYFAIL arr "$1" PUT "$2?forceSave=true" "$3" 2>/dev/null) \
+    || { say "$1 says: $(arr_error "$out")"; return 1; }
 }
 arr_login() {  # app: sets the web login, unless it has one
   local host
@@ -347,13 +364,13 @@ arr_login() {  # app: sets the web login, unless it has one
     | arr "$1" PUT config/host @- >/dev/null && say "login set ($ADMIN_USER)" || problem "could not set $1's login"
 }
 arr_add() {  # app endpoint json: adds it unless one with the same name exists
-  local name; name=$(jq -r .name <<<"$3")
+  local name out; name=$(jq -r .name <<<"$3")
   if arr "$1" GET "$2" | jq -e --arg n "$name" 'any(.[]; .name == $n)' >/dev/null; then
     say "$2 '$name' already there"
-  elif arr "$1" POST "$2?forceSave=true" "$3" >/dev/null; then
+  elif out=$(ARR_FAIL=$BODYFAIL arr "$1" POST "$2?forceSave=true" "$3" 2>/dev/null); then
     say "added $2 '$name'"
   else
-    problem "could not add $1 $2 '$name'"
+    problem "could not add $1 $2 '$name': $(arr_error "$out")"
   fi
 }
 
@@ -527,6 +544,18 @@ elif arr_login lidarr; then
             | .enableAutomaticSearch = true | .enableInteractiveSearch = true
             | .fields |= map(if .name == "trustedSessionGeneratorUrl" then .value = "http://bgutil:4416" else . end)')
       [ -n "$yt" ] && arr_add lidarr indexer "$yt" || problem "lidarr: Tubifarry's YouTube indexer isn't in its list"
+      # The YouTube client needs ffmpeg, which Lidarr's image lacks: Tubifarry's FFmpeg
+      # provider (Settings -> Metadata) downloads it when switched on.
+      ff=$(arr lidarr GET metadata | jq -c '[.[] | select(.implementation == "FFmpegMetadata" or .name == "FFmpeg")][0] // empty')
+      if [ -z "$ff" ]; then
+        problem "lidarr: Tubifarry's FFmpeg provider isn't in Settings -> Metadata"
+      elif [ "$(jq -r .enable <<<"$ff")" = true ]; then
+        say "FFmpeg provider already on"
+      else
+        say "switching on the FFmpeg provider (downloads ffmpeg, a minute or two)"
+        arr_put lidarr "metadata/$(jq -r .id <<<"$ff")" "$(jq -c '.enable = true' <<<"$ff")" \
+          && say "FFmpeg provider on" || problem "lidarr: could not switch on the FFmpeg provider"
+      fi
       yt=$(arr lidarr GET downloadclient/schema | jq -c --arg p "$TORRENTS_PATH/lidarr-youtube" \
             '[.[] | select(.implementationName == "Youtube")][0] // empty
             | .name = "YouTube" | .enable = true | .priority = 1
