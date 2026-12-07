@@ -13,6 +13,8 @@ Drop a playlist's CSV from Takeout (YouTube and YouTube Music -> playlists ->
    in the CSV's order. Songs are only ever added, never removed or moved.
 3. "<name> - import status.txt" next to the CSV says how far it got and which
    songs failed (deleted, private or blocked videos); each is tried MAX_TRIES times.
+   A video YouTube no longer plays is looked for in another upload of the same song
+   (labels re-upload releases); only a song gone everywhere fails.
 
 Re-exporting a playlist later and replacing its CSV adds just the new songs. Delete
 a CSV to stop following it (the songs and the Jellyfin playlist stay).
@@ -163,10 +165,66 @@ def ydl_options():
     return opts
 
 
+def plain(s):
+    """A title or name for comparing: lower case, no "(feat. ...)", no punctuation."""
+    s = re.sub(r'[(\[](feat|ft|with)\.?\s[^)\]]*[)\]]', ' ', s.lower())
+    return ' '.join(re.findall(r'\w+', s))
+
+
+def replacement(vid, ydl):
+    """The same song in another upload, for a video YouTube no longer plays: labels
+    often pull a release and put it up again under new ids, and YouTube Music quietly
+    plays the new one. YouTube still gives the dead video's title and channel, so
+    YouTube Music is searched for them; a hit counts only if its title and artist both
+    match. Only for official "Artist - Topic" uploads and "Artist - Title" videos,
+    where the artist is known. None when there's no match."""
+    url = 'https://www.youtube.com/oembed?format=json&url=' + urllib.parse.quote(
+        f'https://www.youtube.com/watch?v={vid}')
+    try:
+        with urllib.request.urlopen(url, timeout=20) as r:
+            o = json.load(r)
+    except (urllib.error.URLError, OSError, ValueError):
+        return None   # gone entirely (removed, private)
+    title, channel = o.get('title') or '', o.get('author_name') or ''
+    if channel.endswith(' - Topic'):
+        artist = channel[:-len(' - Topic')].strip()
+    else:
+        m = re.match(r'^(.+?)\s+[-–—]\s+(.+)$', title)
+        if not m:
+            return None
+        artist, title = m.group(1).strip(), m.group(2).strip()
+    search = ydl.extract_info('https://music.youtube.com/search?q='
+                              + urllib.parse.quote(f'{artist} {title}') + '#songs',
+                              download=False, process=False)
+    for n, hit in enumerate(search.get('entries') or []):
+        if n >= 5:
+            break
+        if hit.get('id') == vid or plain(hit.get('title') or '') != plain(title):
+            continue
+        try:
+            info = ydl.extract_info(f'https://music.youtube.com/watch?v={hit["id"]}', download=False)
+        except yt_dlp.utils.DownloadError:
+            continue
+        names = info.get('artists') or [re.sub(r'\s*-\s*Topic$', '', info.get('uploader') or '')]
+        if plain(artist) in [plain(a) for a in names] or plain(artist) == plain(' '.join(names)):
+            return info
+    return None
+
+
 def download(vid):
     opts = ydl_options()
+    note = ''
     with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(f'https://music.youtube.com/watch?v={vid}', download=False)
+        try:
+            info = ydl.extract_info(f'https://music.youtube.com/watch?v={vid}', download=False)
+        except yt_dlp.utils.DownloadError as e:
+            if 'not available' not in str(e) and 'unavailable' not in str(e):
+                raise
+            info = replacement(vid, ydl)
+            if not info:
+                raise
+            note = f' (from {info["id"]}, the same song in another upload)'
+        # Saved under the playlist's id either way, so it's found again by that id.
         artist, album, track = tidy(info)
         parts = [sanitize_filename(artist), sanitize_filename(album or 'Singles'),
                  sanitize_filename(f'{track} [{vid}]')]
@@ -174,7 +232,7 @@ def download(vid):
         opts['outtmpl'] = {'default': name.replace('%', '%%') + '.%(ext)s'}
     with yt_dlp.YoutubeDL(opts) as ydl:
         ydl.process_ie_result(info, download=True)
-    return f'{artist} - {track}'
+    return f'{artist} - {track}{note}'
 
 
 # ---- Jellyfin --------------------------------------------------------------------------
@@ -245,12 +303,19 @@ class Jellyfin:
 
 # ---- The loop --------------------------------------------------------------------------
 
+# Raised when a change here can rescue songs that failed before: they get MAX_TRIES again.
+STATE_VERSION = 2
+
+
 def load_state():
     try:
         with open(STATE_FILE) as f:
-            return json.load(f)
+            state = json.load(f)
     except (FileNotFoundError, ValueError):
-        return {'failed': {}}
+        state = {}
+    if state.get('version') != STATE_VERSION:
+        state = {'version': STATE_VERSION, 'failed': {}}
+    return state
 
 
 def save_state(state):
