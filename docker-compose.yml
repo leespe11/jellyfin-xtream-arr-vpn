@@ -139,6 +139,10 @@ services:
     environment:
       - TZ=${TZ}
       - HOME=/state
+      # Set here because MeTube's image has its own STATE_DIR (/downloads/.metube).
+      - STATE_DIR=/state
+      - PLAYLISTS_DIR=/playlists
+      - MUSIC_ROOT=/media/youtube
       - JELLYFIN_USER=${JELLYFIN_ADMIN_USER}
       - JELLYFIN_PASSWORD=${JELLYFIN_ADMIN_PASSWORD}
     volumes:
