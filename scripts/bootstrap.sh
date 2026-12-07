@@ -704,6 +704,9 @@ else
   FILE_CHANGED=false
   file_set "$ALLSTARR_ENV" JELLYFIN_API_KEY "$(jf_key Allstarr)"
   file_set "$ALLSTARR_ENV" JELLYFIN_USER_ID "$(jf GET /Users/Me | jq -r .Id)"
+  # Apps search inside the library you picked; Allstarr only adds songs you don't have
+  # when that library is this one (it doesn't use its own auto-detection there).
+  file_set "$ALLSTARR_ENV" JELLYFIN_LIBRARY_ID "$(lib_id Music)"
   file_set "$ALLSTARR_ENV" ADMIN_TRUSTED_SUBNETS "$(env_val LAN_SUBNETS)"
   if $FILE_CHANGED; then
     docker compose restart allstarr >/dev/null && say "Allstarr's settings updated; restarted it" \
