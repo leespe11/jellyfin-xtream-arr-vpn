@@ -708,6 +708,16 @@ else
   # when that library is this one (it doesn't use its own auto-detection there).
   file_set "$ALLSTARR_ENV" JELLYFIN_LIBRARY_ID "$(lib_id Music)"
   file_set "$ALLSTARR_ENV" ADMIN_TRUSTED_SUBNETS "$(env_val LAN_SUBNETS)"
+  # A Deezer account in .env makes Deezer its source; without one, the file decides
+  # (SquidWTF unless you changed it).
+  DEEZER_ARL=$(env_val DEEZER_ARL)
+  if [ -n "$DEEZER_ARL" ]; then
+    file_set "$ALLSTARR_ENV" DEEZER_ARL "$DEEZER_ARL"
+    file_set "$ALLSTARR_ENV" MUSIC_SERVICE Deezer
+    # Without it Allstarr wants FLAC; files made before this line came with no value.
+    grep -q '^DEEZER_QUALITY=' "$ALLSTARR_ENV" || file_set "$ALLSTARR_ENV" DEEZER_QUALITY MP3_320
+  fi
+  say "Allstarr's source: $(grep -m1 '^MUSIC_SERVICE=' "$ALLSTARR_ENV" | cut -d= -f2-)"
   if $FILE_CHANGED; then
     docker compose restart allstarr >/dev/null && say "Allstarr's settings updated; restarted it" \
       || problem "allstarr: could not restart it"

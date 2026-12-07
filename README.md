@@ -554,20 +554,27 @@ the app. **Allstarr** sits between the app and Jellyfin:
 1. In **Finamp** or **Feishin**, use `http://<server>:5274` as the server instead of
    `:8096` (through Tailscale away from home), same Jellyfin login. Everything works as
    before: Allstarr passes it all through to Jellyfin.
-2. **Search** now also lists songs, albums and artists you don't have, from Tidal
-   through SquidWTF's public servers (no account; AAC 320 kbps).
+2. **Search** now also lists songs, albums and artists you don't have, from Deezer
+   (see below).
 3. **Play** one and it downloads in a second or two and plays. It stays in a cache for
    24 hours, then is deleted.
 4. **Favourite** it (♥) to keep it: it goes to `YOUTUBE_DIR/Allstarr` and shows up in
    the Music library like any other song. Favouriting a whole album keeps all of it.
 
+**Its source: your Deezer account.** Sign in at deezer.com in a browser, open the
+developer tools (F12) → **Application** → **Cookies** → `https://www.deezer.com`, copy
+the value of the `arl` cookie (about 190 characters) into `.env` as `DEEZER_ARL`, and
+run `bootstrap.sh`. A paid account gets MP3 320 kbps, a free one 128. The cookie lasts
+months; when searches come back empty again, copy a fresh one. Signing out of Deezer in
+that browser ends it, so close the tab instead. Without `DEEZER_ARL` it uses SquidWTF
+(Tidal through free community servers, no account), which is often down: all its
+servers were in December 2026.
+
 Its settings are in `config/allstarr/.env`, or on its page, `http://<server>:5275`
-(Jellyfin admin login, LAN and Tailscale only): the source (Deezer or Qobuz with your
-own account instead of SquidWTF), FLAC instead of AAC, how long the cache lasts, or
-keeping every song you play (`STORAGE_MODE=Permanent`). `bootstrap.sh` fills in its
-Jellyfin link every run. Symfonium can't use it (it searches its own copy of the
-library, never the server). SquidWTF is a free community service, so it may be slow or
-down at times; MeTube and Lidarr still work then.
+(Jellyfin admin login, LAN and Tailscale only): FLAC instead of MP3 (`DEEZER_QUALITY`),
+how long the cache lasts, or keeping every song you play (`STORAGE_MODE=Permanent`).
+`bootstrap.sh` fills in its Jellyfin link and the Deezer account every run. Symfonium
+can't use it (it searches its own copy of the library, never the server).
 
 A music app makes it all nicer: **Finamp** (iOS and Android, free, offline downloads),
 **Symfonium** (Android, paid) or **Feishin** (desktop: Windows, Mac, Linux). They sign
