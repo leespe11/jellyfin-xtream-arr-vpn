@@ -2,7 +2,8 @@
 
 A home media server in one Docker Compose stack: **Jellyfin** with Live TV and your IPTV
 provider's movies and series, **Seerr** for requests, **Sonarr / Radarr / Prowlarr / Bazarr**
-and **qBittorrent** for downloads, all behind a **VPN** (gluetun). Two scripts set up a new
+and **qBittorrent** for downloads, **Lidarr** and **MeTube** (yt-dlp) for music, all behind
+a **VPN** (gluetun). Two scripts set up a new
 machine and link every app together; cron jobs keep it healthy and up to date.
 
 **Contents:**
@@ -15,6 +16,7 @@ machine and link every app together; cron jobs keep it healthy and up to date.
 [VPN server moves](#vpn-server-moves) ·
 [Live TV](#live-tv) ·
 [Provider movies and series](#movies-and-series-from-the-provider) ·
+[Music](#music) ·
 [Artwork size](#jellyfin-artwork-size) ·
 [Remote access](#remote-access-tailscale) ·
 [Clients](#recommended-clients) ·
@@ -30,7 +32,7 @@ machine and link every app together; cron jobs keep it healthy and up to date.
 know (VPN, folders, admin login) and generates every key and password the apps use with
 each other. `scripts/bootstrap.sh` then sets up and links everything: Jellyfin (admin,
 Live TV, libraries, plugins and their settings), Dispatcharr's logins, qBittorrent,
-Sonarr, Radarr, Prowlarr, Bazarr and Seerr. What's left by hand is your own accounts: the
+Sonarr, Radarr, Lidarr, Prowlarr, Bazarr and Seerr. What's left by hand is your own accounts: the
 Prowlarr indexer and the IPTV provider in Dispatcharr.
 
 **Download profiles for small servers.** Sonarr and Radarr get two profiles and nothing
@@ -83,7 +85,9 @@ otherwise grows past 100 GB.
 | Jellyfin | 8096 | Jellyfin admin | yes | Movies, series, Live TV |
 | Seerr | 5055 | Jellyfin admin | | Requests, discovery |
 | Sonarr / Radarr | 8989 / 7878 | admin | | Series / movie downloads |
-| Prowlarr | 9696 | admin | | Indexers for Sonarr and Radarr |
+| Lidarr | 8686 | admin | | Music downloads and library |
+| MeTube | 8081 | | no, on purpose (see [Music](#music)) | YouTube / YouTube Music downloads (yt-dlp) |
+| Prowlarr | 9696 | admin | | Indexers for Sonarr, Radarr and Lidarr |
 | Bazarr | 6767 | admin | | Subtitles |
 | qBittorrent | 8080 | qBittorrent | yes, bound to the tunnel | Torrents |
 | Dispatcharr | 9191 | Dispatcharr admin | yes | IPTV provider login, channels, guide, reconnects |
@@ -110,7 +114,9 @@ jellyfin-xtream-arr-vpn/      the stack folder (this repo)
 /mnt/storage/                 DATA_ROOT: your media folder
 ├── Movies/                   MOVIES_DIR
 ├── Series/                   SERIES_DIR
+├── Music/                    MUSIC_DIR
 ├── torrents/                 TORRENTS_DIR
+├── youtube/                  YOUTUBE_DIR: MeTube's downloads, waiting for Lidarr to import them
 └── jellyfin/                 JELLYFIN_BULK_DIR, if you set one: artwork (metadata/) and STRM files (xtream-library/)
 ```
 
@@ -247,12 +253,13 @@ All in `.env`; `.env.example` explains each one. The ones you're most likely to 
 
 | Setting | Default | What it does |
 |---|---|---|
-| `DATA_ROOT` | asked | Your media folder; mounted as `/data` in Sonarr, Radarr, Bazarr and qBittorrent |
-| `MOVIES_DIR`, `SERIES_DIR`, `TORRENTS_DIR` | asked | Full paths of the folders inside `DATA_ROOT` (they must be inside it) |
+| `DATA_ROOT` | asked | Your media folder; mounted as `/data` in Sonarr, Radarr, Lidarr, Bazarr and qBittorrent |
+| `MOVIES_DIR`, `SERIES_DIR`, `MUSIC_DIR`, `TORRENTS_DIR`, `YOUTUBE_DIR` | asked | Full paths of the folders inside `DATA_ROOT` (they must be inside it) |
 | `JELLYFIN_BULK_DIR` | empty | Jellyfin's artwork and STRM files; empty = `./config/jellyfin` |
 | `QUALITY_PROFILE` | `HD-1080p` | The profile Seerr requests with |
 | `QUALITIES` | `WEBDL-1080p,WEBRip-1080p,Bluray-1080p,HDTV-1080p` | What it accepts, as one group |
 | `X265_SCORE` | `-100` | Below 0 skips x265/HEVC releases, `0` accepts them |
+| `MUSIC_QUALITY_PROFILE` | `Standard` | Lidarr's profile for new artists: `Standard`, `Lossless` or `Any` |
 | `QUALITY_PROFILE_4K` | `Ultra-HD` | A second profile, picked per request; empty = none |
 | `QUALITIES_4K`, `X265_SCORE_4K` | 2160p WEB-DL, WEBRip, Bluray, HDTV; `0` | Same for the 4K profile (most 4K releases are x265) |
 | `LIVETV_SORT_BY` | `name` | `name`, `group` or `dispatcharr` |
@@ -415,6 +422,41 @@ library scan every day at 6:00.
 
 ---
 
+## Music
+
+Lidarr does for music what Sonarr and Radarr do for series and movies: you add artists,
+it finds their albums through Prowlarr's indexers, downloads them with qBittorrent (in
+its own `lidarr` category), and files them in `MUSIC_DIR` as `Artist/Album/`, tagged from
+MusicBrainz. Jellyfin's **Music** library (`/media/music`) picks new albums up as they
+arrive. Torrent indexers are thin for music unless you have a private music tracker, so
+YouTube is the second source:
+
+1. Open MeTube (`http://<server>:8081`), paste a YouTube or YouTube Music link (a song,
+   an album or a whole playlist), pick **Audio** and a format (Opus or M4A keep YouTube's
+   original audio without re-encoding), and add it.
+2. It saves to `YOUTUBE_DIR` as `Artist/Album/Track` (YouTube Music links carry artist
+   and album; plain YouTube videos fall back to the channel name and `Singles`).
+3. In Lidarr, **Wanted → Manual Import**, pick `/data/youtube` (your `YOUTUBE_DIR`
+   inside the apps), match the tracks and import. Lidarr moves them into `MUSIC_DIR`
+   with proper tags.
+
+MeTube runs outside the VPN on purpose: YouTube asks VPN addresses to "sign in to
+confirm you're not a bot". To put it behind the VPN anyway, see the comment above it in
+`docker-compose.yml`. If YouTube still asks, give MeTube your browser's YouTube cookies
+(its README explains how).
+
+**From Google / YouTube Music:** Google Takeout (YouTube and YouTube Music) gives your
+playlists as CSV files of video ids and your uploaded songs as files. Copy the uploads
+into `YOUTUBE_DIR` and import them like above; paste playlist links into MeTube.
+
+**Radio and mixes.** Jellyfin's **Instant Mix** (on any song, album or artist) plays
+similar music from your library. A music app makes it much nicer: **Finamp** (iOS and
+Android, free, offline downloads), **Symfonium** (Android, paid, smart radio) or
+**Feishin** (desktop). They sign in to Jellyfin like any other app, through Tailscale away
+from home.
+
+---
+
 ## Jellyfin artwork size
 
 Jellyfin keeps every poster, backdrop, logo and actor photo at full size in `metadata/`
@@ -542,11 +584,13 @@ All the real work is theirs; please star and support their projects.
 | [Wholphin](https://github.com/damontecres/Wholphin) by damontecres | Fire TV / Android TV app and its Jellyfin plugin |
 | [Seerr](https://github.com/seerr-team/seerr) | Requests and discovery |
 | [Sonarr](https://github.com/Sonarr/Sonarr), [Radarr](https://github.com/Radarr/Radarr), [Prowlarr](https://github.com/Prowlarr/Prowlarr) | Series, movies, indexers |
+| [Lidarr](https://github.com/Lidarr/Lidarr) | Music |
+| [MeTube](https://github.com/alexta69/metube), [yt-dlp](https://github.com/yt-dlp/yt-dlp) | YouTube downloads |
 | [Bazarr](https://github.com/morpheus65535/bazarr) | Subtitles |
 | [qBittorrent](https://github.com/qbittorrent/qBittorrent) | Torrents |
 | [gluetun](https://github.com/qdm12/gluetun) by qdm12 | The VPN container |
 | [Tailscale](https://github.com/tailscale/tailscale) | Remote access |
-| [LinuxServer.io](https://www.linuxserver.io/) | The qBittorrent, Sonarr, Radarr, Prowlarr and Bazarr images |
+| [LinuxServer.io](https://www.linuxserver.io/) | The qBittorrent, Sonarr, Radarr, Lidarr, Prowlarr and Bazarr images |
 | [ImageMagick](https://imagemagick.org/), [jq](https://jqlang.org/), [FFmpeg](https://ffmpeg.org/) | Artwork shrinking, JSON in the scripts, the Live TV stream fix |
 
 Each project keeps its own license. This repo doesn't include their code: the containers

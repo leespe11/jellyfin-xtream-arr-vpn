@@ -1,0 +1,53 @@
+{
+  "downloadClient": {
+    "enable": true,
+    "protocol": "torrent",
+    "priority": 1,
+    "removeCompletedDownloads": true,
+    "removeFailedDownloads": true,
+    "name": "qBittorrent",
+    "fields": [
+      { "name": "host", "value": "gluetun" },
+      { "name": "port", "value": 8080 },
+      { "name": "useSsl", "value": false },
+      { "name": "apiKey", "value": "{{QBIT_API_KEY}}" },
+      { "name": "username", "value": "" },
+      { "name": "password", "value": "" },
+      { "name": "musicCategory", "value": "lidarr" },
+      { "name": "recentMusicPriority", "value": 0 },
+      { "name": "olderMusicPriority", "value": 0 },
+      { "name": "initialState", "value": 0 },
+      { "name": "sequentialOrder", "value": false },
+      { "name": "firstAndLast", "value": false },
+      { "name": "contentLayout", "value": 0 }
+    ],
+    "implementationName": "qBittorrent",
+    "implementation": "QBittorrent",
+    "configContract": "QBittorrentSettings",
+    "tags": []
+  },
+  "config": {
+    "naming": {
+      "renameTracks": true,
+      "replaceIllegalCharacters": true
+    },
+    "mediamanagement": {
+      "recycleBin": "",
+      "createEmptyArtistFolders": false,
+      "deleteEmptyFolders": true,
+      "fileDate": "none",
+      "rescanAfterRefresh": "always",
+      "allowFingerprinting": "newFiles",
+      "setPermissionsLinux": false,
+      "skipFreeSpaceCheckWhenImporting": false,
+      "minimumFreeSpaceWhenImporting": 100,
+      "copyUsingHardlinks": true,
+      "importExtraFiles": true,
+      "extraFileExtensions": "lrc"
+    },
+    "downloadclient": {
+      "enableCompletedDownloadHandling": true,
+      "autoRedownloadFailed": true
+    }
+  }
+}

@@ -88,6 +88,45 @@ services:
       - 8989:8989
     restart: unless-stopped
 
+  lidarr:
+    image: lscr.io/linuxserver/lidarr:3.1.6.5079-ls51
+    container_name: lidarr
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+    volumes:
+      - ./config/lidarr:/config
+      - ${DATA_ROOT:-/mnt/storage}:/data
+    ports:
+      - 8686:8686
+    restart: unless-stopped
+
+  # yt-dlp with a web page: paste a YouTube / YouTube Music link (song, album, playlist),
+  # pick Audio, and it lands in YOUTUBE_DIR, sorted Artist/Album/. Lidarr imports from
+  # there (Wanted -> Manual Import). Not behind the VPN on purpose: YouTube asks VPN
+  # addresses to "sign in to confirm you're not a bot". To use the VPN anyway, add
+  # network_mode: "service:gluetun" and move the port to gluetun's list.
+  metube:
+    image: ghcr.io/alexta69/metube:2026.12.07
+    container_name: metube
+    environment:
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - TZ=${TZ}
+      - DOWNLOAD_DIR=/downloads
+      - STATE_DIR=/state
+      - TEMP_DIR=/downloads/.incomplete
+      - OUTPUT_TEMPLATE=%(artist,uploader)s/%(album,playlist_title|Singles)s/%(track,title)s.%(ext)s
+      - OUTPUT_TEMPLATE_PLAYLIST=%(artist,uploader)s/%(album,playlist_title|Singles)s/%(track,title)s.%(ext)s
+      - OUTPUT_TEMPLATE_CHANNEL=%(artist,uploader)s/%(album,playlist_title|Singles)s/%(track,title)s.%(ext)s
+    volumes:
+      - ./config/metube:/state
+      - ${YOUTUBE_DIR:-/mnt/storage/youtube}:/downloads
+    ports:
+      - 8081:8081
+    restart: unless-stopped
+
   bazarr:
     image: lscr.io/linuxserver/bazarr:v1.6.2-ls373
     container_name: bazarr
@@ -137,6 +176,7 @@ services:
       - ${JELLYFIN_BULK_DIR:-./config/jellyfin}/xtream-library:/config/xtream-library
       - ${MOVIES_DIR:-/mnt/storage/Movies}:/media/movies
       - ${SERIES_DIR:-/mnt/storage/Series}:/media/tvshows
+      - ${MUSIC_DIR:-/mnt/storage/Music}:/media/music
     # An Intel or AMD GPU (/dev/dri) is added by docker-compose.override.yml, which
     # bootstrap.sh writes on machines that have one.
     restart: unless-stopped

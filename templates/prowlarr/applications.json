@@ -1796,5 +1796,40 @@
     "configContract": "SonarrSettings",
     "infoLink": "https://wiki.servarr.com/prowlarr/supported#sonarr",
     "tags": []
+  },
+  {
+    "syncLevel": "fullSync",
+    "enable": true,
+    "name": "Lidarr",
+    "implementationName": "Lidarr",
+    "implementation": "Lidarr",
+    "configContract": "LidarrSettings",
+    "infoLink": "https://wiki.servarr.com/prowlarr/supported#lidarr",
+    "tags": [],
+    "fields": [
+      {
+        "name": "prowlarrUrl",
+        "value": "http://prowlarr:9696"
+      },
+      {
+        "name": "baseUrl",
+        "value": "http://lidarr:8686"
+      },
+      {
+        "name": "apiKey",
+        "value": "{{LIDARR_API_KEY}}"
+      },
+      {
+        "name": "syncCategories",
+        "value": [
+          3000,
+          3010,
+          3030,
+          3040,
+          3050,
+          3060
+        ]
+      }
+    ]
   }
 ]

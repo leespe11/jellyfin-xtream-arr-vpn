@@ -444,5 +444,40 @@
         }
       ]
     }
+  },
+  {
+    "Name": "Music",
+    "CollectionType": "music",
+    "LibraryOptions": {
+      "Enabled": true,
+      "EnablePhotos": true,
+      "EnableRealtimeMonitor": true,
+      "EnableLUFSScan": true,
+      "PathInfos": [
+        {
+          "Path": "/media/music"
+        }
+      ],
+      "SaveLocalMetadata": false,
+      "EnableInternetProviders": true,
+      "AutomaticRefreshIntervalDays": 0,
+      "PreferredMetadataLanguage": "en",
+      "MetadataCountryCode": "{{REGION}}",
+      "MetadataSavers": [],
+      "DisabledLocalMetadataReaders": [],
+      "LocalMetadataReaderOrder": [
+        "Nfo"
+      ],
+      "SaveLyricsWithMedia": true,
+      "PreferNonstandardArtistsTag": false,
+      "UseCustomTagDelimiters": false,
+      "CustomTagDelimiters": [
+        "/",
+        "|",
+        ";",
+        "\\"
+      ],
+      "DelimiterWhitelist": []
+    }
   }
 ]

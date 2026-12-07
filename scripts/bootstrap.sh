@@ -6,7 +6,8 @@
 #   qBittorrent    settings, categories, web login
 #   Sonarr/Radarr  login, root folder, qBittorrent, Jellyfin updates, x265 custom format,
 #                  size limits, quality profiles, naming and media management
-#   Prowlarr       login, Sonarr and Radarr
+#   Lidarr         login, music root folder, qBittorrent, naming and media management
+#   Prowlarr       login, Sonarr, Radarr and Lidarr
 #   Bazarr         settings, Sonarr/Radarr/Jellyfin links, English profile
 #   Seerr          admin (your Jellyfin admin), libraries, Radarr/Sonarr, 6 am full scan
 #   cron           the nightly job, artwork shrinking, after-boot and the two watchdogs
@@ -53,9 +54,9 @@ for cmd in docker jq curl python3 md5sum; do
   have "$cmd" || { echo "$cmd is not installed (see README, Requirements)"; exit 1; }
 done
 missing=()
-for v in PUID PGID DATA_ROOT MOVIES_DIR SERIES_DIR TORRENTS_DIR ADMIN_USER ADMIN_PASSWORD \
+for v in PUID PGID DATA_ROOT MOVIES_DIR SERIES_DIR MUSIC_DIR TORRENTS_DIR YOUTUBE_DIR ADMIN_USER ADMIN_PASSWORD \
          JELLYFIN_ADMIN_USER JELLYFIN_ADMIN_PASSWORD DISPATCHARR_ADMIN_USER DISPATCHARR_ADMIN_PASSWORD \
-         QBIT_USERNAME QBIT_PASSWORD SONARR_API_KEY RADARR_API_KEY PROWLARR_API_KEY BAZARR_API_KEY \
+         QBIT_USERNAME QBIT_PASSWORD SONARR_API_KEY RADARR_API_KEY LIDARR_API_KEY PROWLARR_API_KEY BAZARR_API_KEY \
          SEERR_API_KEY QBIT_API_KEY DISPATCHARR_XC_USER DISPATCHARR_XC_PASSWORD QUALITY_PROFILE QUALITIES X265_SCORE; do
   [ -n "$(env_val "$v")" ] || missing+=("$v")
 done
@@ -65,9 +66,9 @@ ADMIN_USER=$(env_val ADMIN_USER); ADMIN_PASSWORD=$(env_val ADMIN_PASSWORD)
 D_USER=$(env_val DISPATCHARR_ADMIN_USER); D_PASS=$(env_val DISPATCHARR_ADMIN_PASSWORD)
 PUID=$(env_val PUID); PGID=$(env_val PGID)
 media_dirs
-for d in "$MOVIES_DIR" "$SERIES_DIR" "$TORRENTS_DIR"; do
+for d in "$MOVIES_DIR" "$SERIES_DIR" "$MUSIC_DIR" "$TORRENTS_DIR" "$YOUTUBE_DIR"; do
   case $d in "$DATA_ROOT"/?*) ;; *)
-    echo "$d isn't inside DATA_ROOT ($DATA_ROOT): the movies, series and downloads folders"
+    echo "$d isn't inside DATA_ROOT ($DATA_ROOT): the movies, series, music and downloads folders"
     echo "must be subfolders of it. Fix them in .env, or delete those lines and run scripts/generate-env.sh."
     exit 1 ;;
   esac
@@ -113,10 +114,11 @@ say "ok"
 step "Folders"
 # The media and download folders (and qBittorrent's incomplete folder). Only these
 # folders are chowned, never what's already in them.
-mkdir -p "$MOVIES_DIR" "$SERIES_DIR" "$TORRENTS_DIR/incomplete"
-chown "$PUID:$PGID" "$MOVIES_DIR" "$SERIES_DIR" "$TORRENTS_DIR" "$TORRENTS_DIR/incomplete"
-say "movies $MOVIES_DIR, series $SERIES_DIR, downloads $TORRENTS_DIR (as $MOVIES_PATH, $SERIES_PATH, $TORRENTS_PATH in the apps)"
-mkdir -p config/{sonarr,radarr,prowlarr,bazarr/config,qbittorrent/qBittorrent,seerr,dispatcharr} \
+mkdir -p "$MOVIES_DIR" "$SERIES_DIR" "$MUSIC_DIR" "$TORRENTS_DIR/incomplete" "$YOUTUBE_DIR"
+chown "$PUID:$PGID" "$MOVIES_DIR" "$SERIES_DIR" "$MUSIC_DIR" "$TORRENTS_DIR" "$TORRENTS_DIR/incomplete" "$YOUTUBE_DIR"
+say "movies $MOVIES_DIR, series $SERIES_DIR, music $MUSIC_DIR, downloads $TORRENTS_DIR (as $MOVIES_PATH, $SERIES_PATH, $MUSIC_PATH, $TORRENTS_PATH in the apps)"
+say "YouTube downloads (MeTube) $YOUTUBE_DIR (as $YOUTUBE_PATH in Lidarr)"
+mkdir -p config/{sonarr,radarr,lidarr,metube,prowlarr,bazarr/config,qbittorrent/qBittorrent,seerr,dispatcharr} \
          config/jellyfin-cache config/jellyfin/{config,plugins/configurations} \
          "$JELLYFIN_BULK"/{metadata,xtream-library/Movies,xtream-library/Series}
 say "ok"
@@ -135,6 +137,8 @@ seed() {  # template destination format [owner]
 }
 seed $T/sonarr/config.xml   config/sonarr/config.xml   xml "$PUID:$PGID"
 seed $T/radarr/config.xml   config/radarr/config.xml   xml "$PUID:$PGID"
+seed $T/lidarr/config.xml   config/lidarr/config.xml   xml "$PUID:$PGID"
+chown "$PUID:$PGID" config/metube
 seed $T/prowlarr/config.xml config/prowlarr/config.xml xml "$PUID:$PGID"
 
 QCONF=config/qbittorrent/qBittorrent/qBittorrent.conf
@@ -319,7 +323,7 @@ fi
 # ---------------------------------------------------------------------------------
 arr() {  # app method path [body, or @- for stdin]
   local port ver
-  case $1 in sonarr) port=8989 ver=v3 ;; radarr) port=7878 ver=v3 ;; prowlarr) port=9696 ver=v1 ;; esac
+  case $1 in sonarr) port=8989 ver=v3 ;; radarr) port=7878 ver=v3 ;; lidarr) port=8686 ver=v1 ;; prowlarr) port=9696 ver=v1 ;; esac
   curl -fsS -X "$2" -H "X-Api-Key: $(env_val "${1^^}_API_KEY")" -H 'Content-Type: application/json' \
     ${4:+--data-binary "$4"} "http://localhost:$port/api/$ver/$3"
 }
@@ -420,12 +424,50 @@ for app in sonarr radarr; do
 done
 
 # ---------------------------------------------------------------------------------
+step "Lidarr"
+# Music: the MUSIC_PATH root folder with Lidarr's own quality and metadata profiles
+# (MUSIC_QUALITY_PROFILE in .env picks the quality one), qBittorrent, naming and media
+# management from templates/lidarr/settings.json. Jellyfin picks new albums up through
+# the Music library's real-time monitoring (and the 4:30 scan).
+if ! wait_for http://localhost:8686/ping 300; then
+  problem "lidarr didn't start"
+elif arr_login lidarr; then
+  if S=$(render $T/lidarr/settings.json json); then
+    if arr lidarr GET rootfolder | jq -e --arg p "$MUSIC_PATH" 'any(.[]; .path == $p)' >/dev/null; then
+      say "root folder $MUSIC_PATH already there"
+    else
+      want=$(env_val MUSIC_QUALITY_PROFILE); want=${want:-Standard}
+      qp=$(arr lidarr GET qualityprofile | jq -r --arg n "$want" '(map(select(.name == $n)) + .)[0].id // empty')
+      mp=$(arr lidarr GET metadataprofile | jq -r '(map(select(.name == "Standard")) + .)[0].id // empty')
+      if [ -z "$qp" ] || [ -z "$mp" ]; then
+        problem "lidarr: could not read its quality and metadata profiles"
+      else
+        jq -n --arg p "$MUSIC_PATH" --argjson qp "$qp" --argjson mp "$mp" '{name: "Music", path: $p,
+            defaultQualityProfileId: $qp, defaultMetadataProfileId: $mp, defaultMonitorOption: "all",
+            defaultNewItemMonitorOption: "all", defaultTags: []}' \
+          | arr lidarr POST rootfolder @- >/dev/null \
+          && say "added root folder $MUSIC_PATH (quality profile $want)" \
+          || problem "lidarr: could not add root folder $MUSIC_PATH"
+      fi
+    fi
+    arr_add lidarr downloadclient "$(jq -c .downloadClient <<<"$S")"
+    for section in naming mediamanagement downloadclient; do
+      jq -s '.[0] * .[1]' <(arr lidarr GET "config/$section") <(jq ".config.$section" <<<"$S") \
+        | arr lidarr PUT "config/$section" @- >/dev/null \
+        && say "$section settings applied" || problem "lidarr: could not apply $section settings"
+    done
+  else
+    problem "lidarr: template"
+  fi
+fi
+
+# ---------------------------------------------------------------------------------
 step "Prowlarr"
 if wait_for http://localhost:9696/ping 300; then
   arr_login prowlarr
   apps=$(render $T/prowlarr/applications.json json) || problem "prowlarr: template"
   while IFS= read -r a; do arr_add prowlarr applications "$a"; done < <(jq -c '.[]' <<<"${apps:-[]}")
-  say "add your indexer by hand (Indexers -> Add); it syncs to Sonarr and Radarr"
+  say "add your indexer by hand (Indexers -> Add); it syncs to Sonarr, Radarr and Lidarr"
 else
   problem "prowlarr didn't start"
 fi
@@ -545,5 +587,8 @@ Left to do by hand, in this order:
   7. Seerr (http://$HOST:5055, login $JF_USER):
      Settings -> Jellyfin -> Start Scan, so it knows what you already have.
   8. Tailscale: open the login link from \`docker logs tailscale\`.
+  9. Music (http://$HOST:8686, login $ADMIN_USER): add artists in Lidarr. From YouTube:
+     paste links in MeTube (http://$HOST:8081) and pick Audio, then in Lidarr
+     Wanted -> Manual Import from $YOUTUBE_PATH.
 EOF
 [ ${#PROBLEMS[@]} -eq 0 ]

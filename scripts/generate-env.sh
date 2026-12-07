@@ -3,8 +3,8 @@
 #   - Asks for what only you know: VPN, folders, the admin login. Each question comes up
 #     only while its answer is missing.
 #   - Generates the keys and passwords the apps use with each other (Sonarr, Radarr,
-#     Prowlarr, Bazarr and Seerr API keys, Dispatcharr's Xtream login). On a machine that
-#     already runs the stack it takes them from the apps' own settings instead.
+#     Lidarr, Prowlarr, Bazarr and Seerr API keys, Dispatcharr's Xtream login). On a
+#     machine that already runs the stack it takes them from the apps' own settings.
 #   - Writes .env in the order and with the explanations of .env.example, keeping every
 #     value already there, so it's safe to run again after editing .env by hand.
 # Then run scripts/bootstrap.sh to set up and link the apps.
@@ -101,6 +101,7 @@ existing_key() {
   case $1 in
     SONARR_API_KEY)   xml_tag ApiKey config/sonarr/config.xml ;;
     RADARR_API_KEY)   xml_tag ApiKey config/radarr/config.xml ;;
+    LIDARR_API_KEY)   xml_tag ApiKey config/lidarr/config.xml ;;
     PROWLARR_API_KEY) xml_tag ApiKey config/prowlarr/config.xml ;;
     BAZARR_API_KEY)
       [ -f config/bazarr/config/config.yaml ] && awk '/^auth:/{a=1; next} /^[^ ]/{a=0}
@@ -209,9 +210,9 @@ esac
 
 # ---- Folders -------------------------------------------------------------------------------
 explain DATA_ROOT <<'EOF'
-Your media goes in one folder, ideally on your big drive (mount it first). Movies, series
-and downloads are subfolders of it, so finished downloads are hard-linked into place
-instead of copied. Missing folders are created.
+Your media goes in one folder, ideally on your big drive (mount it first). Movies,
+series, music and downloads are subfolders of it, so finished downloads are hard-linked
+into place instead of copied. Missing folders are created.
 EOF
 ask_once DATA_ROOT "Media folder" /mnt/storage "" dir
 root=$(env_val DATA_ROOT)
@@ -223,8 +224,11 @@ subfolder() {  # name prompt default
 }
 subfolder MOVIES_DIR "Movies" Movies
 subfolder SERIES_DIR "Series" Series
+subfolder MUSIC_DIR "Music" Music
 subfolder TORRENTS_DIR "Downloads (torrents)" torrents
-for d in "$(env_val MOVIES_DIR)" "$(env_val SERIES_DIR)" "$(env_val TORRENTS_DIR)/incomplete"; do
+subfolder YOUTUBE_DIR "YouTube downloads (MeTube)" youtube
+for d in "$(env_val MOVIES_DIR)" "$(env_val SERIES_DIR)" "$(env_val MUSIC_DIR)" \
+         "$(env_val TORRENTS_DIR)/incomplete" "$(env_val YOUTUBE_DIR)"; do
   [ -d "$d" ] || { mkdir -p "$d" && echo "  created $d"; }
 done
 explain JELLYFIN_BULK_DIR <<'EOF'
@@ -239,8 +243,8 @@ ask_once JELLYFIN_BULK_DIR "Folder for them (Enter keeps them in ./config/jellyf
 
 # ---- Logins --------------------------------------------------------------------------------
 explain ADMIN_USER <<'EOF'
-One admin login for the web pages: Sonarr, Radarr, Prowlarr, Bazarr, Dispatcharr, and
-to start with Jellyfin and qBittorrent (each can be changed later in .env).
+One admin login for the web pages: Sonarr, Radarr, Lidarr, Prowlarr, Bazarr, Dispatcharr,
+and to start with Jellyfin and qBittorrent (each can be changed later in .env).
 EOF
 ask ADMIN_USER "Admin username"
 ask ADMIN_PASSWORD "Admin password" secret
@@ -252,7 +256,7 @@ default QBIT_USERNAME "$(env_val ADMIN_USER)"
 default QBIT_PASSWORD "$(env_val ADMIN_PASSWORD)"
 
 # ---- Keys the apps use with each other -----------------------------------------------------
-for name in SONARR_API_KEY RADARR_API_KEY PROWLARR_API_KEY BAZARR_API_KEY SEERR_API_KEY QBIT_API_KEY \
+for name in SONARR_API_KEY RADARR_API_KEY LIDARR_API_KEY PROWLARR_API_KEY BAZARR_API_KEY SEERR_API_KEY QBIT_API_KEY \
             DISPATCHARR_XC_USER DISPATCHARR_XC_PASSWORD; do
   [ -z "$(env_val "$name")" ] || continue
   value=$(existing_key "$name")
