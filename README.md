@@ -90,6 +90,7 @@ otherwise grows past 100 GB.
 | MeTube | 8081 | | no, on purpose (see [Music](#music)) | YouTube / YouTube Music downloads (yt-dlp) |
 | playlist-import | | | no, on purpose | YouTube Music playlists from Google Takeout -> Jellyfin playlists |
 | AudioMuse-AI | 8000 | admin | | Instant Mix by how songs sound ([Radio and mixes](#radio-and-mixes-audiomuse-ai)) |
+| Explo | 7288 | admin | | Weekly new-music playlist ([Discover Weekly](#discover-weekly-listenbrainz-and-explo)) |
 | Prowlarr | 9696 | admin | | Indexers for Sonarr, Radarr and Lidarr |
 | Bazarr | 6767 | admin | | Subtitles |
 | qBittorrent | 8080 | qBittorrent | yes, bound to the tunnel | Torrents |
@@ -451,7 +452,9 @@ Three ways in, all ending up in Jellyfin's **Music** library:
    Jellyfin playlist with the playlist's name, owned by the Jellyfin admin
    (`JELLYFIN_ADMIN_USER`). Progress: `docker logs -f playlist-import`.
 4. `<name> - import status.txt` appears next to the CSV with the counts and the songs
-   that couldn't be downloaded (deleted or private videos).
+   that couldn't be downloaded. A video YouTube no longer plays (labels often pull a
+   release and re-upload it) is taken from another upload of the same song, matched
+   by title and artist; only songs gone from YouTube entirely end up on that list.
 
 Songs are only ever added: to pick up songs you added on YouTube Music later, export
 again and replace the CSV. Delete a CSV to stop following that playlist; its songs and
@@ -519,7 +522,27 @@ Finamp, Feishin or Symfonium and it plays songs that *sound* alike.
 - **Needs** a 4-core CPU and 8 GB of RAM or more; CPUs without AVX2 (before ~2015) get
   the `-noavx2` image (`AUDIOMUSE_VARIANT`, set by `generate-env.sh`).
 
-It only mixes what you already have; to find new music, see Lidarr above.
+It only mixes what you already have; for new music, see Discover Weekly below.
+
+### Discover Weekly (ListenBrainz and Explo)
+
+YouTube Music's discovery, without keeping everything it suggests:
+
+1. **ListenBrainz** (free, [listenbrainz.org](https://listenbrainz.org)) learns your
+   taste from what you play. `bootstrap.sh` installs its Jellyfin plugin, which sends
+   the Jellyfin admin's plays and favourites there from every app (Finamp, Feishin...).
+   Each Monday it makes you a **Weekly Exploration** playlist: about 50 songs you
+   haven't heard, by artists like the ones you play.
+2. **Explo** fetches that playlist every Tuesday, downloads the songs from YouTube into
+   `YOUTUBE_DIR/Discover Weekly` and makes a Jellyfin playlist of them. Last week's
+   songs are deleted first, so it takes ~250 MB however long you use it. To keep a song,
+   add its album or artist in Lidarr.
+
+To turn it on, sign up at ListenBrainz, copy your user token from its Settings page,
+put both in `.env` (`LISTENBRAINZ_USER`, `LISTENBRAINZ_TOKEN`) and run `bootstrap.sh`
+again. The first playlist comes after about a week of plays. Explo's page,
+`http://<server>:7288` (admin login), runs it now, changes the day, or adds the
+Weekly Jams playlist (songs you already like).
 
 A music app makes it all nicer: **Finamp** (iOS and Android, free, offline downloads),
 **Symfonium** (Android, paid) or **Feishin** (desktop: Windows, Mac, Linux). They sign
@@ -657,6 +680,7 @@ All the real work is theirs; please star and support their projects.
 | [Lidarr](https://github.com/Lidarr/Lidarr), [Tubifarry](https://github.com/TypNull/Tubifarry), [bgutil-ytdlp-pot-provider](https://github.com/Brainicism/bgutil-ytdlp-pot-provider) | Music, its YouTube source |
 | [MeTube](https://github.com/alexta69/metube), [yt-dlp](https://github.com/yt-dlp/yt-dlp) | YouTube downloads |
 | [AudioMuse-AI](https://github.com/NeptuneHub/AudioMuse-AI) and its [Jellyfin plugin](https://github.com/NeptuneHub/audiomuse-ai-plugin) by NeptuneHub | Sonic analysis, Instant Mix |
+| [Explo](https://github.com/LumePart/Explo) by LumePart; the [ListenBrainz plugin](https://github.com/lyarenei/jellyfin-plugin-listenbrainz) by lyarenei | Discover Weekly |
 | [Bazarr](https://github.com/morpheus65535/bazarr) | Subtitles |
 | [qBittorrent](https://github.com/qbittorrent/qBittorrent) | Torrents |
 | [gluetun](https://github.com/qdm12/gluetun) by qdm12 | The VPN container |

@@ -26,5 +26,9 @@
   {
     "name": "AudioMuse AI",
     "guid": "e3831be1-c025-4ebc-bc79-121ad0dfc4e1"
+  },
+  {
+    "name": "ListenBrainz",
+    "guid": "59b20823-aafe-454c-a393-17427f518631"
   }
 ]

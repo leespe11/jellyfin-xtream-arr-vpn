@@ -9,6 +9,7 @@
 #   Lidarr         login, music root folder, qBittorrent, naming and media management
 #   Prowlarr       login, Sonarr, Radarr and Lidarr
 #   AudioMuse-AI   Jellyfin link, first analysis (its Jellyfin plugin: with the others)
+#   ListenBrainz   the admin's plays to the ListenBrainz account; Explo's settings
 #   Bazarr         settings, Sonarr/Radarr/Jellyfin links, English profile
 #   Seerr          admin (your Jellyfin admin), libraries, Radarr/Sonarr, 6 am full scan
 #   cron           the nightly job, artwork shrinking, after-boot and the two watchdogs
@@ -118,9 +119,9 @@ step "Folders"
 # The media and download folders (and qBittorrent's incomplete folder). Only these
 # folders are chowned, never what's already in them.
 mkdir -p "$MOVIES_DIR" "$SERIES_DIR" "$MUSIC_DIR" "$TORRENTS_DIR/incomplete" "$TORRENTS_DIR/lidarr-youtube" \
-  "$YOUTUBE_DIR" "$PLAYLISTS_DIR"
+  "$YOUTUBE_DIR" "$YOUTUBE_DIR/Discover Weekly" "$PLAYLISTS_DIR"
 chown "$PUID:$PGID" "$MOVIES_DIR" "$SERIES_DIR" "$MUSIC_DIR" "$TORRENTS_DIR" "$TORRENTS_DIR/incomplete" \
-  "$TORRENTS_DIR/lidarr-youtube" "$YOUTUBE_DIR" "$PLAYLISTS_DIR"
+  "$TORRENTS_DIR/lidarr-youtube" "$YOUTUBE_DIR" "$YOUTUBE_DIR/Discover Weekly" "$PLAYLISTS_DIR"
 say "movies $MOVIES_DIR, series $SERIES_DIR, music $MUSIC_DIR, downloads $TORRENTS_DIR (as $MOVIES_PATH, $SERIES_PATH, $MUSIC_PATH, $TORRENTS_PATH in the apps)"
 say "YouTube downloads $YOUTUBE_DIR, playlist CSV drop folder $PLAYLISTS_DIR"
 mkdir -p config/{sonarr,radarr,lidarr,metube,playlist-import,prowlarr,bazarr/config,qbittorrent/qBittorrent,seerr,dispatcharr} \
@@ -144,6 +145,8 @@ seed $T/sonarr/config.xml   config/sonarr/config.xml   xml "$PUID:$PGID"
 seed $T/radarr/config.xml   config/radarr/config.xml   xml "$PUID:$PGID"
 seed $T/lidarr/config.xml   config/lidarr/config.xml   xml "$PUID:$PGID"
 chown "$PUID:$PGID" config/metube config/playlist-import
+mkdir -p config/explo/config
+seed $T/explo/explo.env      config/explo/.env          raw "$PUID:$PGID"
 seed $T/prowlarr/config.xml config/prowlarr/config.xml xml "$PUID:$PGID"
 
 QCONF=config/qbittorrent/qBittorrent/qBittorrent.conf
@@ -613,6 +616,65 @@ else
 fi
 
 # ---------------------------------------------------------------------------------
+step "ListenBrainz and Explo"
+# Discovery: the ListenBrainz Jellyfin plugin sends the admin's plays (and favourites)
+# to the ListenBrainz account in .env, which turns them into a weekly playlist of new
+# songs; Explo downloads those and makes it a Jellyfin playlist. Both follow .env every
+# run: Explo's settings file gets the Jellyfin admin, an API key Jellyfin makes for it
+# and the account (written in place: the container has that very file mounted).
+LB_USER=$(env_val LISTENBRAINZ_USER); LB_TOKEN=$(env_val LISTENBRAINZ_TOKEN)
+EXPLO_ENV=config/explo/.env
+explo_set() {  # key value: sets it in Explo's settings; EXPLO_CHANGED=true if it changed
+  [ "$(grep -m1 "^$1=" "$EXPLO_ENV" | cut -d= -f2-)" != "$2" ] || return 0
+  K=$1 V=$2 awk 'BEGIN { k = ENVIRON["K"]; v = ENVIRON["V"] }
+      index($0, k "=") == 1 { if (!done) print k "=" v; done = 1; next } { print }
+      END { if (!done) print k "=" v }' "$EXPLO_ENV" > "$EXPLO_ENV.new" \
+    && cat "$EXPLO_ENV.new" > "$EXPLO_ENV" && rm -f "$EXPLO_ENV.new" && EXPLO_CHANGED=true
+}
+if ! $JELLYFIN_OK; then
+  problem "listenbrainz, explo: skipped, Jellyfin isn't set up"
+elif [ ! -f "$EXPLO_ENV" ]; then
+  problem "explo: $EXPLO_ENV is missing"
+else
+  if [ -z "$LB_USER" ] || [ -z "$LB_TOKEN" ]; then
+    say "no ListenBrainz account in .env (LISTENBRAINZ_USER, LISTENBRAINZ_TOKEN): plays aren't sent and Explo has nothing to fetch"
+  else
+    # The plugin keeps one entry per Jellyfin user, its token in base64.
+    LB_PLUGIN=/Plugins/59b20823aafe454ca39317427f518631/Configuration
+    me=$(jf GET /Users/Me | jq -r .Id)
+    token64=$(printf '%s' "$LB_TOKEN" | base64 | tr -d '\n')
+    if ! cfg=$(jf GET "$LB_PLUGIN"); then
+      problem "listenbrainz: its Jellyfin plugin isn't loaded yet (run bootstrap.sh again once Jellyfin has restarted)"
+    else
+      want=$(jq -c --arg u "$me" --arg t "$token64" --arg n "$LB_USER" '
+          def mine: (.JellyfinUserId // "" | gsub("-"; "") | ascii_downcase) == ($u | gsub("-"; "") | ascii_downcase);
+          .UserConfigs = ([.UserConfigs[]? | select(mine | not)]
+            + [([.UserConfigs[]? | select(mine)][0] // {JellyfinUserId: $u})
+               + {ApiToken: $t, UserName: $n,
+                  IsListenSubmitEnabled: true, IsFavoritesSyncEnabled: true}])' <<<"$cfg")
+      if [ "$(jq -S . <<<"$want")" = "$(jq -S . <<<"$cfg")" ]; then
+        say "ListenBrainz: $(env_val JELLYFIN_ADMIN_USER)'s plays already go to $LB_USER"
+      elif jf POST "$LB_PLUGIN" "$want" >/dev/null; then
+        say "ListenBrainz: $(env_val JELLYFIN_ADMIN_USER)'s plays and favourites now go to $LB_USER"
+      else
+        problem "listenbrainz: could not save its Jellyfin plugin's settings"
+      fi
+    fi
+  fi
+  EXPLO_CHANGED=false
+  explo_set SYSTEM_USERNAME "$(env_val JELLYFIN_ADMIN_USER)"
+  explo_set API_KEY "$(jf_key Explo)"
+  explo_set LISTENBRAINZ_USER "$LB_USER"
+  explo_set LISTENBRAINZ_USER_TOKEN "$LB_TOKEN"
+  if $EXPLO_CHANGED; then
+    docker compose restart explo >/dev/null && say "Explo's settings updated; restarted it" \
+      || problem "explo: could not restart it"
+  else
+    say "Explo's settings already up to date"
+  fi
+fi
+
+# ---------------------------------------------------------------------------------
 step "Prowlarr"
 if wait_for http://localhost:9696/ping 300; then
   arr_login prowlarr
@@ -744,5 +806,8 @@ Left to do by hand, in this order:
  10. AudioMuse-AI (http://$HOST:8000, login $ADMIN_USER): let the first analysis
      finish (hours). If its page opens on the Setup Wizard, click through it: Jellyfin
      is already filled in. Instant Mix in Jellyfin, Finamp or Feishin then uses it.
+ 11. Discover Weekly: put your ListenBrainz account in .env (LISTENBRAINZ_USER and
+     LISTENBRAINZ_TOKEN, from listenbrainz.org -> Settings) and run this again. After
+     a week of plays, Explo (http://$HOST:7288) makes the playlist every Tuesday.
 EOF
 [ ${#PROBLEMS[@]} -eq 0 ]

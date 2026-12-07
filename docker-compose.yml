@@ -223,6 +223,33 @@ services:
       - ./config/audiomuse/db:/var/lib/postgresql/data
     restart: unless-stopped
 
+  # Explo: a weekly "Discover Weekly". Every Tuesday it takes your ListenBrainz Weekly
+  # Exploration (about 50 songs picked from what you play in Jellyfin), downloads them
+  # from YouTube into YOUTUBE_DIR/Discover Weekly, deleting last week's first, and makes
+  # a Jellyfin playlist of them. Keep a song you like by adding its album in Lidarr.
+  # Settings: config/explo/.env (bootstrap.sh fills in Jellyfin and the ListenBrainz
+  # account from .env); web page on 7288 (admin login) to run it now or change the
+  # schedule. Outside the VPN, like MeTube: YouTube blocks VPN addresses.
+  explo:
+    image: ghcr.io/lumepart/explo:v1.2.0
+    container_name: explo
+    environment:
+      - TZ=${TZ}
+      - PUID=${PUID}
+      - PGID=${PGID}
+      - UI_USERNAME=${ADMIN_USER}
+      - UI_PASSWORD=${ADMIN_PASSWORD}
+      # ListenBrainz makes the week's playlist on Monday.
+      - WEEKLY_EXPLORATION_SCHEDULE=15 0 * * 2
+      - WEEKLY_EXPLORATION_FLAGS=--playlist=weekly-exploration --clean-downloads
+    volumes:
+      - ./config/explo/.env:/opt/explo/.env
+      - ./config/explo/config:/opt/explo/config
+      - ${YOUTUBE_DIR:-/mnt/storage/youtube}/Discover Weekly:/data
+    ports:
+      - 7288:7288
+    restart: unless-stopped
+
   bazarr:
     image: lscr.io/linuxserver/bazarr:v1.6.2-ls373
     container_name: bazarr
