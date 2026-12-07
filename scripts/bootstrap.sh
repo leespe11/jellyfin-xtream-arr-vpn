@@ -436,8 +436,8 @@ done
 
 # ---------------------------------------------------------------------------------
 step "Lidarr"
-# Music: the MUSIC_PATH root folder with Lidarr's own quality and metadata profiles
-# (MUSIC_QUALITY_PROFILE in .env picks the quality one; followed every run), qBittorrent,
+# Music: the MUSIC_PATH root folder with the quality profile from MUSIC_QUALITY_PROFILE
+# and MUSIC_QUALITIES in .env (followed every run), Lidarr's own metadata one, qBittorrent,
 # naming and media management from templates/lidarr/settings.json. Then YouTube as a
 # second source through the Tubifarry plugin: torrents stay first (higher qualities win,
 # and the YouTube indexer has the lowest priority), YouTube fills in what torrents don't
@@ -446,7 +446,28 @@ if ! wait_for http://localhost:8686/ping 300; then
   problem "lidarr didn't start"
 elif arr_login lidarr; then
   if S=$(render $T/lidarr/settings.json json); then
-    want=$(env_val MUSIC_QUALITY_PROFILE); want=${want:-Any}
+    want=$(env_val MUSIC_QUALITY_PROFILE); want=${want:-Music}
+    # MUSIC_QUALITIES builds that profile, rebuilt every run: tiers best first, separated
+    # by commas, qualities sharing a tier by /. Empty: use the profile as it is in Lidarr.
+    tiers=$(jq -cn --arg q "$(env_val MUSIC_QUALITIES)" '$q | split(",")
+              | map(split("/") | map(gsub("^ +| +$"; "")) | map(select(. != ""))) | map(select(. != []))')
+    if [ "$tiers" != "[]" ] && schema=$(arr lidarr GET qualityprofile/schema) \
+       && profiles=$(arr lidarr GET qualityprofile); then
+      unknown=$(jq -r --argjson t "$tiers" '[.items[] | if .quality then .quality.name else .items[].quality.name end] as $k
+                  | [$t | flatten | .[] | select(IN($k[]) | not)] | join(", ")' <<<"$schema")
+      if [ -n "$unknown" ]; then
+        problem "lidarr: no quality named '$unknown' (check MUSIC_QUALITIES in .env)"
+      else
+        body=$(jq --arg name "$want" --argjson tiers "$tiers" -f scripts/music-profile.jq <<<"$schema")
+        id=$(jq -r --arg n "$want" '.[] | select(.name == $n) | .id' <<<"$profiles" | head -1)
+        if [ -n "$id" ]; then
+          arr lidarr PUT "qualityprofile/$id" "$(jq --argjson id "$id" '.id = $id' <<<"$body")" >/dev/null
+        else
+          arr lidarr POST qualityprofile "$body" >/dev/null
+        fi && say "profile $want: $(jq -r 'map(join("/")) | join(", then ")' <<<"$tiers")" \
+           || problem "lidarr: could not save profile $want"
+      fi
+    fi
     qp=$(arr lidarr GET qualityprofile | jq -r --arg n "$want" '(map(select(.name == $n)) + .)[0].id // empty')
     mp=$(arr lidarr GET metadataprofile | jq -r '(map(select(.name == "Standard")) + .)[0].id // empty')
     root=$(arr lidarr GET rootfolder | jq -c --arg p "$MUSIC_PATH" '.[] | select(.path == $p)' | head -1)

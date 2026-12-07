@@ -263,7 +263,8 @@ All in `.env`; `.env.example` explains each one. The ones you're most likely to 
 | `QUALITY_PROFILE` | `HD-1080p` | The profile Seerr requests with |
 | `QUALITIES` | `WEBDL-1080p,WEBRip-1080p,Bluray-1080p,HDTV-1080p` | What it accepts, as one group |
 | `X265_SCORE` | `-100` | Below 0 skips x265/HEVC releases, `0` accepts them |
-| `MUSIC_QUALITY_PROFILE` | `Any` | Lidarr's profile for new artists: `Any` (best available, YouTube as a fallback), `Standard` (MP3 only, no YouTube) or `Lossless` |
+| `MUSIC_QUALITY_PROFILE` | `Music` | Lidarr's profile for new artists |
+| `MUSIC_QUALITIES` | MP3/AAC 256-320, then 192-224, then YouTube's AAC-VBR | That profile's tiers, best first; no FLAC. Empty: use the profile as it is in Lidarr (`Any`, `Standard`, `Lossless`) |
 | `QUALITY_PROFILE_4K` | `Ultra-HD` | A second profile, picked per request; empty = none |
 | `QUALITIES_4K`, `X265_SCORE_4K` | 2160p WEB-DL, WEBRip, Bluray, HDTV; `0` | Same for the 4K profile (most 4K releases are x265) |
 | `LIVETV_SORT_BY` | `name` | `name`, `group` or `dispatcharr` |
@@ -478,10 +479,16 @@ them in `MUSIC_DIR` as `Artist/Album/`, tagged from MusicBrainz. It has two sour
    remixes included, at ~128 kbps AAC.
 
 Torrents stay first because Lidarr picks the best quality it finds, and the YouTube
-indexer has the lowest priority for the rest. That needs `MUSIC_QUALITY_PROFILE=Any`:
-Lidarr's `Standard` profile takes only MP3, so it would never use YouTube. Tubifarry's
-YouTube requests go out from your home connection, with tokens from the `bgutil`
-container so YouTube takes them for a browser.
+indexer has the lowest priority for the rest. Tubifarry's YouTube requests go out from
+your home connection, with tokens from the `bgutil` container so YouTube takes them for
+a browser.
+
+`bootstrap.sh` builds Lidarr's `Music` quality profile from `MUSIC_QUALITIES` in `.env`:
+MP3 or AAC at 256-320 kbps (an album takes ~90 MB), then 192-224, then YouTube's
+AAC-VBR. An album in the first tier is done; a lower one is replaced when a better
+release turns up. FLAC (~300 MB an album) is left out; put `FLAC/ALAC,` at the front
+of `MUSIC_QUALITIES` to want it. Artists added before keep their profile: change them
+in Lidarr's Mass Editor.
 
 ### YouTube and the VPN
 
