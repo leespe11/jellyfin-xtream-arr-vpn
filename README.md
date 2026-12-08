@@ -560,6 +560,21 @@ the app. **Allstarr** sits between the app and Jellyfin:
    24 hours, then is deleted.
 4. **Favourite** it (♥) to keep it: it goes to `YOUTUBE_DIR/Allstarr` and shows up in
    the Music library like any other song. Favouriting a whole album keeps all of it.
+   It isn't a Jellyfin favourite yet: once the song shows up without [D], favourite
+   that one, and add that one to playlists.
+5. **Mix** (Track radio, Instant Mix) brings in new music, like YouTube Music's radio:
+   - on a [D] song: the song, then Deezer's radio for its artist (the artist and
+     artists their listeners also play);
+   - on anything in your library (song, album, playlist, artist): your library's own
+     mix (AudioMuse: songs that sound alike) with Deezer radio songs woven in, two new
+     ones for each of yours. The radio follows the song's artist, or for an album or
+     playlist, the three artists that come up most in its mix.
+
+   This is a small addition to Allstarr (`build/allstarr/deezer-radio.patch`), so the
+   stack builds its Allstarr image itself: `bootstrap.sh` does it the first time (a
+   few minutes). Deezer's radio is free and needs no account, but it's only used when
+   Deezer is Allstarr's source. To go back to the plain published image, see the
+   comment above `allstarr` in `docker-compose.yml`.
 
 **Its source: your Deezer account.** Sign in at deezer.com in a browser, open the
 developer tools (F12) → **Application** → **Cookies** → `https://www.deezer.com`, copy
@@ -713,7 +728,7 @@ All the real work is theirs; please star and support their projects.
 | [MeTube](https://github.com/alexta69/metube), [yt-dlp](https://github.com/yt-dlp/yt-dlp) | YouTube downloads |
 | [AudioMuse-AI](https://github.com/NeptuneHub/AudioMuse-AI) and its [Jellyfin plugin](https://github.com/NeptuneHub/audiomuse-ai-plugin) by NeptuneHub | Sonic analysis, Instant Mix |
 | [Explo](https://github.com/LumePart/Explo) by LumePart; the [ListenBrainz plugin](https://github.com/lyarenei/jellyfin-plugin-listenbrainz) by lyarenei | Discover Weekly |
-| [Allstarr](https://github.com/SoPat712/allstarr) by SoPat712, after [octo-fiesta](https://github.com/V1ck3s/octo-fiesta) by V1ck3s; [Valkey](https://github.com/valkey-io/valkey) | Any song from Finamp and Feishin, its cache |
+| [Allstarr](https://github.com/SoPat712/allstarr) by SoPat712 (with a Deezer radio patch for mixes), after [octo-fiesta](https://github.com/V1ck3s/octo-fiesta) by V1ck3s; [Valkey](https://github.com/valkey-io/valkey) | Any song from Finamp and Feishin, its cache |
 | [Bazarr](https://github.com/morpheus65535/bazarr) | Subtitles |
 | [qBittorrent](https://github.com/qbittorrent/qBittorrent) | Torrents |
 | [gluetun](https://github.com/qdm12/gluetun) by qdm12 | The VPN container |

@@ -199,6 +199,11 @@ fi
 step "Starting the stack"
 services=$(docker compose config --services)
 [ -e config/bazarr/config/config.yaml ] || services=$(grep -vx bazarr <<<"$services")
+# Allstarr's image is built here (Deezer radio patch); say so, the first build takes minutes.
+docker compose config --images 2>/dev/null | grep '^allstarr-deezer-radio:' | while read -r img; do
+  docker image inspect "$img" >/dev/null 2>&1 \
+    || say "building Allstarr with its Deezer radio patch ($img, a few minutes, only this once)"
+done
 # shellcheck disable=SC2086
 docker compose up -d $services || problem "docker compose up failed"
 
