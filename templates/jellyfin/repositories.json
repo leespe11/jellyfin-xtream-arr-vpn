@@ -30,11 +30,6 @@
     "Enabled": true
   },
   {
-    "Name": "AudioMuse AI",
-    "Url": "https://raw.githubusercontent.com/NeptuneHub/audiomuse-ai-plugin/master/manifest.json",
-    "Enabled": true
-  },
-  {
     "Name": "ListenBrainz",
     "Url": "https://repo.xkrivo.net/jellyfin/manifest.json",
     "Enabled": true

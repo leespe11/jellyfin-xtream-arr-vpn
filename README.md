@@ -89,7 +89,6 @@ otherwise grows past 100 GB.
 | bgutil | (internal) | | | YouTube tokens for Lidarr's YouTube source |
 | MeTube | 8081 | | no, on purpose (see [Music](#music)) | YouTube / YouTube Music downloads (yt-dlp) |
 | playlist-import | | | no, on purpose | YouTube Music playlists from Google Takeout -> Jellyfin playlists |
-| AudioMuse-AI | 8000 | admin | | Instant Mix by how songs sound ([Radio and mixes](#radio-and-mixes-audiomuse-ai)) |
 | Explo | 7288 | admin | | Weekly new-music playlist ([Discover Weekly](#discover-weekly-listenbrainz-and-explo)) |
 | Allstarr | 5274, settings 5275 | Jellyfin login | no | Search any song in Finamp / Feishin ([Any song](#any-song-from-finamp-or-feishin-allstarr)) |
 | Prowlarr | 9696 | admin | | Indexers for Sonarr, Radarr and Lidarr |
@@ -505,27 +504,6 @@ and put it in `config/playlist-import/` (and give it to MeTube in its settings).
 yt-dlp comes with MeTube's image: when YouTube changes something and downloads start
 failing, move both `metube` tags in `docker-compose.yml` to MeTube's latest release.
 
-### Radio and mixes (AudioMuse-AI)
-
-Jellyfin's own **Instant Mix** only matches genre tags, and songs from YouTube have none.
-**AudioMuse-AI** listens to every song in the Music library instead (tempo, energy,
-mood, timbre) and, through its Jellyfin plugin, takes over Instant Mix and the "More
-like this" rows: start a mix from any song, album, artist or playlist in Jellyfin,
-Finamp, Feishin or Symfonium and it plays songs that *sound* alike.
-
-- **First run:** `bootstrap.sh` links it to Jellyfin and starts the analysis. It takes
-  hours for a big library (a few seconds a song); mixes get better as it goes. After
-  that the plugin analyzes new songs every night (Jellyfin -> Dashboard -> Scheduled
-  Tasks -> AudioMuse AI).
-- **Its own page**, `http://<server>:8000` (admin login): playlists it groups by sound,
-  a map of your library, a path between two songs, and "play me something like..."
-  playlists you can send to Jellyfin. If it opens on the Setup Wizard, click through:
-  Jellyfin is already filled in.
-- **Needs** a 4-core CPU and 8 GB of RAM or more; CPUs without AVX2 (before ~2015) get
-  the `-noavx2` image (`AUDIOMUSE_VARIANT`, set by `generate-env.sh`).
-
-It only mixes what you already have; for new music, see Discover Weekly below.
-
 ### Discover Weekly (ListenBrainz and Explo)
 
 YouTube Music's discovery, without keeping everything it suggests:
@@ -568,7 +546,7 @@ the app. **Allstarr** sits between the app and Jellyfin:
    your library's own mix already has. On a song, [D] or yours, it follows the song's
    first artist; on an album, playlist or artist, the three artists that come up most
    in your library's mix for it. Where Deezer has nothing (a very small artist), you
-   get your library's own mix (AudioMuse: songs that sound alike).
+   get Jellyfin's own mix of your library.
 
    This is a small addition to Allstarr (`build/allstarr/deezer-radio.patch`), so the
    stack builds its Allstarr image itself: `bootstrap.sh` does it the first time (a
@@ -726,7 +704,6 @@ All the real work is theirs; please star and support their projects.
 | [Sonarr](https://github.com/Sonarr/Sonarr), [Radarr](https://github.com/Radarr/Radarr), [Prowlarr](https://github.com/Prowlarr/Prowlarr) | Series, movies, indexers |
 | [Lidarr](https://github.com/Lidarr/Lidarr), [Tubifarry](https://github.com/TypNull/Tubifarry), [bgutil-ytdlp-pot-provider](https://github.com/Brainicism/bgutil-ytdlp-pot-provider) | Music, its YouTube source |
 | [MeTube](https://github.com/alexta69/metube), [yt-dlp](https://github.com/yt-dlp/yt-dlp) | YouTube downloads |
-| [AudioMuse-AI](https://github.com/NeptuneHub/AudioMuse-AI) and its [Jellyfin plugin](https://github.com/NeptuneHub/audiomuse-ai-plugin) by NeptuneHub | Sonic analysis, Instant Mix |
 | [Explo](https://github.com/LumePart/Explo) by LumePart; the [ListenBrainz plugin](https://github.com/lyarenei/jellyfin-plugin-listenbrainz) by lyarenei | Discover Weekly |
 | [Allstarr](https://github.com/SoPat712/allstarr) by SoPat712 (with a Deezer radio patch for mixes), after [octo-fiesta](https://github.com/V1ck3s/octo-fiesta) by V1ck3s; [Valkey](https://github.com/valkey-io/valkey) | Any song from Finamp and Feishin, its cache |
 | [Bazarr](https://github.com/morpheus65535/bazarr) | Subtitles |

@@ -8,7 +8,6 @@
 #                  size limits, quality profiles, naming and media management
 #   Lidarr         login, music root folder, qBittorrent, naming and media management
 #   Prowlarr       login, Sonarr, Radarr and Lidarr
-#   AudioMuse-AI   Jellyfin link, first analysis (its Jellyfin plugin: with the others)
 #   ListenBrainz   the admin's plays to the ListenBrainz account; Explo's settings
 #   Allstarr       its Jellyfin link and who may open its settings page
 #   Bazarr         settings, Sonarr/Radarr/Jellyfin links, English profile
@@ -61,8 +60,7 @@ for v in PUID PGID DATA_ROOT MOVIES_DIR SERIES_DIR MUSIC_DIR TORRENTS_DIR YOUTUB
          ADMIN_USER ADMIN_PASSWORD \
          JELLYFIN_ADMIN_USER JELLYFIN_ADMIN_PASSWORD DISPATCHARR_ADMIN_USER DISPATCHARR_ADMIN_PASSWORD \
          QBIT_USERNAME QBIT_PASSWORD SONARR_API_KEY RADARR_API_KEY LIDARR_API_KEY PROWLARR_API_KEY BAZARR_API_KEY \
-         SEERR_API_KEY QBIT_API_KEY DISPATCHARR_XC_USER DISPATCHARR_XC_PASSWORD QUALITY_PROFILE QUALITIES X265_SCORE \
-         AUDIOMUSE_DB_PASSWORD AUDIOMUSE_API_TOKEN AUDIOMUSE_JWT_SECRET; do
+         SEERR_API_KEY QBIT_API_KEY DISPATCHARR_XC_USER DISPATCHARR_XC_PASSWORD QUALITY_PROFILE QUALITIES X265_SCORE; do
   [ -n "$(env_val "$v")" ] || missing+=("$v")
 done
 [ ${#missing[@]} -eq 0 ] || { echo "empty in .env: ${missing[*]} (fill them in; generate-env.sh fills in logins, keys and folders)"; exit 1; }
@@ -596,45 +594,6 @@ elif arr_login lidarr; then
 fi
 
 # ---------------------------------------------------------------------------------
-step "AudioMuse-AI"
-# Its Jellyfin link (the admin user and an API key Jellyfin makes for it) goes in
-# through its own API, so it works whether or not AudioMuse started before Jellyfin
-# had the key. Then, the first time, the analysis of the Music library starts.
-AM=http://localhost:8000
-am() {  # method path [body]
-  curl -fsS -X "$1" -H "Authorization: Bearer $(env_val AUDIOMUSE_API_TOKEN)" \
-    -H 'Content-Type: application/json' ${3:+-d "$3"} "$AM$2"
-}
-say "waiting for AudioMuse-AI (its first start downloads its models and takes a few minutes)"
-if ! wait_for "$AM/" 900; then
-  problem "AudioMuse-AI didn't start (docker logs audiomuse; its CPU needs AVX2 unless AUDIOMUSE_VARIANT=-noavx2)"
-elif ! $JELLYFIN_OK; then
-  problem "audiomuse: skipped, Jellyfin isn't set up"
-elif ! servers=$(am GET /api/servers); then
-  problem "audiomuse: its API didn't answer (check AUDIOMUSE_API_TOKEN in .env)"
-else
-  default=$(jq -c '.servers[] | select(.is_default)' <<<"$servers" | head -1)
-  if [ "$(jq -r '.server_type // empty' <<<"$default")" = jellyfin ] \
-     && [ -n "$(jq -r '.creds.token // empty' <<<"$default")" ] \
-     && [ -n "$(jq -r '.creds.user_id // empty' <<<"$default")" ]; then
-    say "Jellyfin already linked"
-  else
-    body=$(jq -n --arg u "$(jf GET /Users/Me | jq -r .Id)" --arg k "$(jf_key AudioMuse)" \
-      '{name: "Jellyfin", server_type: "jellyfin", music_libraries: "Music", make_default: true,
-        creds: {url: "http://gluetun:8096", user_id: $u, token: $k}}')
-    if [ -n "$default" ]; then
-      am PUT "/api/servers/$(jq -r .server_id <<<"$default")" "$(jq -c 'del(.name, .make_default)' <<<"$body")" >/dev/null
-    else
-      am POST /api/servers "$body" >/dev/null
-    fi && say "linked Jellyfin (admin $(env_val JELLYFIN_ADMIN_USER))" \
-       && { am POST /api/analysis/start '{}' >/dev/null \
-              && say "started the first analysis of the Music library (hours; the AudioMuse page shows progress)" \
-              || say "start the analysis on its page (Analysis and Clustering)"; } \
-       || problem "audiomuse: could not link Jellyfin"
-  fi
-fi
-
-# ---------------------------------------------------------------------------------
 step "ListenBrainz and Explo"
 # Discovery: the ListenBrainz Jellyfin plugin sends the admin's plays (and favourites)
 # to the ListenBrainz account in .env, which turns them into a weekly playlist of new
@@ -860,13 +819,10 @@ Left to do by hand, in this order:
   9. Music: drop YouTube Music playlist CSVs from Google Takeout in $PLAYLISTS_DIR
      (each becomes a Jellyfin playlist); paste single songs or albums in MeTube
      (http://$HOST:8081, pick Audio); add artists in Lidarr (http://$HOST:8686).
- 10. AudioMuse-AI (http://$HOST:8000, login $ADMIN_USER): let the first analysis
-     finish (hours). If its page opens on the Setup Wizard, click through it: Jellyfin
-     is already filled in. Instant Mix in Jellyfin, Finamp or Feishin then uses it.
- 11. Discover Weekly: put your ListenBrainz account in .env (LISTENBRAINZ_USER and
+ 10. Discover Weekly: put your ListenBrainz account in .env (LISTENBRAINZ_USER and
      LISTENBRAINZ_TOKEN, from listenbrainz.org -> Settings) and run this again. After
      a week of plays, Explo (http://$HOST:7288) makes the playlist every Tuesday.
- 12. Any song: in Finamp or Feishin, use http://$HOST:5274 as the server instead of
+ 11. Any song: in Finamp or Feishin, use http://$HOST:5274 as the server instead of
      :8096 (same login). Search then finds songs you don't have too: play one to hear
      it, favourite it to keep it. Its settings: http://$HOST:5275 (login $JF_USER).
 EOF
