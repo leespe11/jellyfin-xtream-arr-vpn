@@ -197,10 +197,11 @@ fi
 step "Starting the stack"
 services=$(docker compose config --services)
 [ -e config/bazarr/config/config.yaml ] || services=$(grep -vx bazarr <<<"$services")
-# Allstarr's image is built here (Deezer radio patch); say so, the first build takes minutes.
-docker compose config --images 2>/dev/null | grep '^allstarr-deezer-radio:' | while read -r img; do
+# Allstarr's and Explo's images are built here (their patches); say so, a first build
+# takes minutes.
+docker compose config --images 2>/dev/null | grep -E '^(allstarr-deezer-radio|explo-patched):' | while read -r img; do
   docker image inspect "$img" >/dev/null 2>&1 \
-    || say "building Allstarr with its Deezer radio patch ($img, a few minutes, only this once)"
+    || say "building ${img%%:*} from its source with its patch ($img, a few minutes, only this once)"
 done
 # shellcheck disable=SC2086
 docker compose up -d $services || problem "docker compose up failed"
@@ -646,6 +647,63 @@ else
   file_set "$EXPLO_ENV" API_KEY "$(jf_key Explo)"
   file_set "$EXPLO_ENV" LISTENBRAINZ_USER "$LB_USER"
   file_set "$EXPLO_ENV" LISTENBRAINZ_USER_TOKEN "$LB_TOKEN"
+  # 25 songs a week instead of ListenBrainz's ~50 (the patch's MAX_TRACKS; 0 = all).
+  # Set once, so a number you change in the file stays.
+  grep -q '^MAX_TRACKS=' "$EXPLO_ENV" || file_set "$EXPLO_ENV" MAX_TRACKS 25
+
+  # Everyone else with a ListenBrainz token in the plugin (Dashboard -> Plugins ->
+  # ListenBrainz, "Enable submitting listens" ticked) gets their own Discover Weekly
+  # from this same Explo: a settings file each in config/explo/config/users/, run by
+  # Explo's scheduler from a USER_<NAME>_SCHEDULE/_FLAGS pair in its settings file, an
+  # hour apart on Tuesday so YouTube doesn't get them all at once, with their songs in
+  # YOUTUBE_DIR/Discover Weekly/<their Jellyfin name>. Someone whose token is gone is
+  # taken off the schedule (their folder and settings file stay).
+  EXPLO_USERS=config/explo/config/users
+  mkdir -p "$EXPLO_USERS" && chown "$PUID:$PGID" config/explo/config "$EXPLO_USERS"
+  me=$(jf GET /Users/Me | jq -r '.Id' | tr -d - | tr '[:upper:]' '[:lower:]')
+  jobs=()
+  hour=1
+  if lbcfg=$(jf GET /Plugins/59b20823aafe454ca39317427f518631/Configuration 2>/dev/null); then
+    explo_key=$(jf_key Explo)
+    while IFS=$'\t' read -r uid tok64; do
+      [ "$uid" = "$me" ] && continue
+      name=$(jf GET "/Users/$uid" 2>/dev/null | jq -r '.Name // empty')
+      [ -n "$name" ] || continue
+      tok=$(printf '%s' "$tok64" | base64 -d 2>/dev/null | tr -d '[:space:]')
+      lbname=$(curl -s -m 20 -H "Authorization: Token $tok" https://api.listenbrainz.org/1/validate-token \
+        | jq -r 'select(.valid == true) | .user_name // empty')
+      if [ -z "$lbname" ]; then
+        problem "explo: $name's ListenBrainz token isn't valid (check it in the plugin); no Discover Weekly for them"
+        continue
+      fi
+      job=USER_$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]' | tr -c 'A-Z0-9' '_')
+      low=$(printf '%s' "$job" | tr '[:upper:]' '[:lower:]')
+      ucfg="$EXPLO_USERS/$low.env"
+      seed $T/explo/explo.env "$ucfg" raw "$PUID:$PGID"
+      file_set "$ucfg" SYSTEM_USERNAME "$name"
+      file_set "$ucfg" API_KEY "$explo_key"
+      file_set "$ucfg" LISTENBRAINZ_USER "$lbname"
+      file_set "$ucfg" LISTENBRAINZ_USER_TOKEN "$tok"
+      file_set "$ucfg" DOWNLOAD_DIR "/data/$name/"
+      # Its own playlist cache (and covers), apart from the web page's
+      file_set "$ucfg" WEB_DATA_PATH "/opt/explo/config/users/$low/"
+      mkdir -p "$YOUTUBE_DIR/Discover Weekly/$name" && chown "$PUID:$PGID" "$YOUTUBE_DIR/Discover Weekly/$name"
+      file_set "$EXPLO_ENV" "${job}_SCHEDULE" "15 $hour * * 2"
+      file_set "$EXPLO_ENV" "${job}_FLAGS" "--playlist=weekly-exploration --clean-downloads --config /opt/explo/config/users/$low.env"
+      jobs+=("$job")
+      say "Discover Weekly for $name (ListenBrainz $lbname): Tuesdays at $hour:15, into Discover Weekly/$name"
+      hour=$((hour + 1))
+    done < <(jq -r '.UserConfigs[]? | select(.IsListenSubmitEnabled == true and (.ApiToken // "") != "")
+                    | [(.JellyfinUserId | gsub("-"; "") | ascii_downcase), .ApiToken] | @tsv' <<<"$lbcfg")
+    # Off the schedule: anyone no longer listed above
+    stale=$(grep -oE '^USER_[A-Z0-9_]+_(SCHEDULE|FLAGS)=' "$EXPLO_ENV" | sed -E 's/_(SCHEDULE|FLAGS)=$//' | sort -u)
+    for job in $stale; do
+      [[ " ${jobs[*]} " == *" $job "* ]] && continue
+      J=$job awk 'index($0, ENVIRON["J"] "_SCHEDULE=") != 1 && index($0, ENVIRON["J"] "_FLAGS=") != 1' \
+        "$EXPLO_ENV" > "$EXPLO_ENV.new" && cat "$EXPLO_ENV.new" > "$EXPLO_ENV" && rm -f "$EXPLO_ENV.new" \
+        && FILE_CHANGED=true && say "Discover Weekly: $job has no ListenBrainz token any more; taken off Explo's schedule"
+    done
+  fi
   if $FILE_CHANGED; then
     docker compose restart explo >/dev/null && say "Explo's settings updated; restarted it" \
       || problem "explo: could not restart it"

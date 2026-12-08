@@ -1,0 +1,45 @@
+diff --git a/src/client/jellyfin.go b/src/client/jellyfin.go
+index ab4100c..7827333 100644
+--- a/src/client/jellyfin.go
++++ b/src/client/jellyfin.go
+@@ -200,6 +200,13 @@ func (c *Jellyfin) SearchSongs(tracks []*models.Track) error {
+ 
+ func (c *Jellyfin) SearchPlaylist() error {
+ 	queryParams := fmt.Sprintf("/Search/Hints?IncludeItemTypes=Playlist&SearchTerm=%s", url.QueryEscape(c.Cfg.PlaylistName))
++	if c.Cfg.Creds.User != "" {
++		userID, err := c.ResolveUserID()
++		if err != nil {
++			return err
++		}
++		queryParams += "&userId=" + url.QueryEscape(userID)
++	}
+ 	body, err := c.HttpClient.MakeRequest("GET", c.Cfg.URL+queryParams, nil, c.Cfg.Creds.Headers)
+ 	if err != nil {
+ 		return err
+diff --git a/src/config/config.go b/src/config/config.go
+index 2205cdc..b9b5e4f 100644
+--- a/src/config/config.go
++++ b/src/config/config.go
+@@ -182,6 +182,7 @@ type LidarrMon struct {
+ type DiscoveryConfig struct {
+ 	Discovery       string   `env:"DISCOVERY_SERVICE" env-default:"listenbrainz"`
+ 	ArtistBlacklist []string `env:"ARTIST_BLACKLIST"`
++	MaxTracks       int      `env:"MAX_TRACKS" env-default:"0"`
+ 	Listenbrainz    Listenbrainz
+ }
+ type Listenbrainz struct {
+diff --git a/src/main/main.go b/src/main/main.go
+index 19f9823..5a02b07 100644
+--- a/src/main/main.go
++++ b/src/main/main.go
+@@ -196,6 +196,10 @@ func main() {
+ 	} else {
+ 		disc := discovery.NewDiscoverer(cfg.DiscoveryCfg, httpClient)
+ 		tracks, err = disc.Discover()
++		if err == nil && cfg.DiscoveryCfg.MaxTracks > 0 && len(tracks) > cfg.DiscoveryCfg.MaxTracks {
++			slog.Info("Keeping the first tracks only", "max_tracks", cfg.DiscoveryCfg.MaxTracks, "of", len(tracks))
++			tracks = tracks[:cfg.DiscoveryCfg.MaxTracks]
++		}
+ 	}
+ 
+ 	if err != nil {

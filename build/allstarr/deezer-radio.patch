@@ -668,10 +668,28 @@ index 218d017..4a2ddd0 100644
              ["LIBRARY_DOWNLOAD_PATH"] = ["Library:DownloadPath"],
              ["LIBRARY_KEPT_PATH"] = ["Library:KeptPath"],
 diff --git a/allstarr/Services/Deezer/DeezerMetadataService.cs b/allstarr/Services/Deezer/DeezerMetadataService.cs
-index cfce1a1..14b3872 100644
+index cfce1a1..ab793b3 100644
 --- a/allstarr/Services/Deezer/DeezerMetadataService.cs
 +++ b/allstarr/Services/Deezer/DeezerMetadataService.cs
-@@ -540,6 +540,47 @@ public class DeezerMetadataService : TrackParserBase, IMusicMetadataService
+@@ -24,12 +24,16 @@ public class DeezerMetadataService : TrackParserBase, IMusicMetadataService
+     private const string DeezerApiHost = "api.deezer.com";
+     private const int MetadataPageSize = 100;
+ 
++    private readonly ILogger<DeezerMetadataService> _logger;
++
+     public DeezerMetadataService(
+         IHttpClientFactory httpClientFactory,
+         IOptions<SubsonicSettings> settings,
+         GenreEnrichmentService? genreEnrichment = null,
+-        IOptions<DeezerSettings>? deezerSettings = null)
++        IOptions<DeezerSettings>? deezerSettings = null,
++        ILogger<DeezerMetadataService>? logger = null)
+     {
++        _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<DeezerMetadataService>.Instance;
+         _httpClient = httpClientFactory.CreateClient();
+         _settings = settings.Value;
+         _genreEnrichment = genreEnrichment;
+@@ -540,6 +544,57 @@ public class DeezerMetadataService : TrackParserBase, IMusicMetadataService
          return tracks;
      }
  
@@ -685,10 +703,19 @@ index cfce1a1..14b3872 100644
 +        try
 +        {
 +            var response = await GetAsync(url, cancellationToken);
-+            if (!response.IsSuccessStatusCode) return new List<Song>();
++            if (!response.IsSuccessStatusCode)
++            {
++                _logger.LogWarning("Deezer radio for artist {ArtistId}: Deezer answered {Status}", artistExternalId, (int)response.StatusCode);
++                return new List<Song>();
++            }
 +
 +            var json = await response.Content.ReadAsStringAsync(cancellationToken);
 +            using var result = JsonDocument.Parse(json);
++            if (result.RootElement.TryGetProperty("error", out var error))
++            {
++                _logger.LogWarning("Deezer radio for artist {ArtistId}: Deezer refused: {Error}", artistExternalId, error.ToString());
++                return new List<Song>();
++            }
 +
 +            var songs = new List<Song>();
 +            if (result.RootElement.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Array)
@@ -712,6 +739,7 @@ index cfce1a1..14b3872 100644
 +        }
 +        catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException)
 +        {
++            _logger.LogWarning("Deezer radio for artist {ArtistId} failed: {Error}", artistExternalId, ex.Message);
 +            return new List<Song>();
 +        }
 +    }

@@ -513,7 +513,8 @@ YouTube Music's discovery, without keeping everything it suggests:
    the Jellyfin admin's plays and favourites there from every app (Finamp, Feishin...).
    Allstarr sends plays of songs you don't have ([D]) too.
    Each Monday it makes you a **Weekly Exploration** playlist: about 50 songs you
-   haven't heard, by artists like the ones you play.
+   haven't heard, by artists like the ones you play. Explo takes the first 25
+   (`MAX_TRACKS` in `config/explo/.env`; 0 for all).
 2. **Explo** fetches that playlist every Tuesday, downloads the songs from YouTube into
    `YOUTUBE_DIR/Discover Weekly` and makes a Jellyfin playlist of them. Last week's
    songs are deleted first, so it takes ~250 MB however long you use it. To keep a song,
@@ -527,9 +528,13 @@ Weekly Jams playlist (songs you already like).
 
 **Someone else on your Jellyfin** gets their own ListenBrainz account: they sign up,
 and in **Dashboard → Plugins → ListenBrainz** you pick their Jellyfin user and paste
-their token. Their plays then go to their account, [D] songs included (Allstarr uses
-the token in that plugin for whoever is playing). Without a token there, their plays
-aren't sent anywhere. Discover Weekly from Explo is only the admin's.
+their token, with **Enable submitting listens** ticked. Their plays then go to their
+account, [D] songs included (Allstarr uses the token in that plugin for whoever is
+playing). Without a token there, their plays aren't sent anywhere. Run `bootstrap.sh`
+and they get their own Discover Weekly too: the same Explo makes theirs an hour after
+yours (another hour for each further person), into `YOUTUBE_DIR/Discover Weekly/<their
+name>`, as a playlist only they see. Explo is built here with a small patch
+(`build/explo/explo.patch`) so each person's weekly run replaces only their own playlist.
 
 ### Any song from Finamp or Feishin (Allstarr)
 

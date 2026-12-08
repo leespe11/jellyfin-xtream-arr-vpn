@@ -163,14 +163,25 @@ services:
     restart: unless-stopped
 
   # Explo: a weekly "Discover Weekly". Every Tuesday it takes your ListenBrainz Weekly
-  # Exploration (about 50 songs picked from what you play in Jellyfin), downloads them
-  # from YouTube into YOUTUBE_DIR/Discover Weekly, deleting last week's first, and makes
-  # a Jellyfin playlist of them. Keep a song you like by adding its album in Lidarr.
-  # Settings: config/explo/.env (bootstrap.sh fills in Jellyfin and the ListenBrainz
-  # account from .env); web page on 7288 (admin login) to run it now or change the
-  # schedule. Outside the VPN, like MeTube: YouTube blocks VPN addresses.
+  # Exploration (the first 25 of its ~50 songs picked from what you play in Jellyfin),
+  # downloads them from YouTube into YOUTUBE_DIR/Discover Weekly, deleting last week's
+  # first, and makes a Jellyfin playlist of them. Keep a song you like by adding its
+  # album in Lidarr. Everyone else with a token in Jellyfin's ListenBrainz plugin gets
+  # their own, from this same container, into Discover Weekly/<their name> (bootstrap.sh
+  # sets them up). Settings: config/explo/.env and config/explo/config/users/ (bootstrap.sh
+  # fills in Jellyfin and the ListenBrainz accounts); web page on 7288 (admin login) to
+  # run yours now or change its schedule. Outside the VPN, like MeTube: YouTube blocks
+  # VPN addresses.
+  # Built here from Explo 1.2.0 plus build/explo/explo.patch: each person's run replaces
+  # only their own playlist (Explo otherwise finds another user's playlist of the same
+  # name and deletes that one), and MAX_TRACKS limits the songs. Built once, when this
+  # tag is missing; a new tag rebuilds it.
   explo:
-    image: ghcr.io/lumepart/explo:v1.2.0
+    image: explo-patched:1.2.0-1
+    build:
+      context: ./build/explo
+      args:
+        EXPLO_VERSION: v1.2.0
     container_name: explo
     environment:
       - TZ=${TZ}
@@ -204,7 +215,7 @@ services:
   # Built once, when this tag is missing (a few minutes); a new tag rebuilds it. To go
   # back to the published image: image: ghcr.io/sopat712/allstarr:2.0.5, no build.
   allstarr:
-    image: allstarr-deezer-radio:2.0.5-5
+    image: allstarr-deezer-radio:2.0.5-6
     build:
       context: ./build/allstarr
       args:
