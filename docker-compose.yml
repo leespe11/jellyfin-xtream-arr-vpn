@@ -192,17 +192,19 @@ services:
   # Allstarr: search any song from Finamp or Feishin. Point the app at port 5274 instead
   # of Jellyfin's 8096 (same login): it passes everything through to Jellyfin and adds
   # songs you don't have to the search results, from Tidal through SquidWTF's public
-  # servers (no account). Playing one downloads it into a 24-hour cache; favouriting it
-  # (♥) keeps it, in YOUTUBE_DIR/Allstarr, part of the Music library. Settings:
+  # servers (no account). Playing one downloads it into a 24-hour cache; adding it to a
+  # playlist (or favouriting it, ♥) keeps it, in YOUTUBE_DIR/Allstarr, part of the Music
+  # library. Settings:
   # config/allstarr/.env (bootstrap.sh fills in the Jellyfin link every run); its web
   # page, port 5275 with your Jellyfin admin login, edits the same file. Outside the
   # VPN: it answers on 8080, which qBittorrent has inside gluetun.
   # Built here from Allstarr 2.0.5 plus build/allstarr/deezer-radio.patch, so radios
-  # (Track radio, Artist radio, Instant Mix) are new songs from Deezer's artist radio.
+  # (Track radio, Artist radio, Instant Mix) are new songs from Deezer's artist radio and
+  # a [D] song added to a playlist is kept and goes in as the kept copy.
   # Built once, when this tag is missing (a few minutes); a new tag rebuilds it. To go
   # back to the published image: image: ghcr.io/sopat712/allstarr:2.0.5, no build.
   allstarr:
-    image: allstarr-deezer-radio:2.0.5-2
+    image: allstarr-deezer-radio:2.0.5-3
     build:
       context: ./build/allstarr
       args:

@@ -536,10 +536,13 @@ the app. **Allstarr** sits between the app and Jellyfin:
    (see below).
 3. **Play** one and it downloads in a second or two and plays. It stays in a cache for
    24 hours, then is deleted.
-4. **Favourite** it (♥) to keep it: it goes to `YOUTUBE_DIR/Allstarr` and shows up in
-   the Music library like any other song. Favouriting a whole album keeps all of it.
-   It isn't a Jellyfin favourite yet: once the song shows up without [D], favourite
-   that one, and add that one to playlists.
+4. **Add it to a playlist** to keep it: it downloads to `YOUTUBE_DIR/Allstarr`, shows
+   up in the Music library like any other song, and that copy goes into the playlist,
+   usually within a minute (Allstarr waits up to 10 minutes for Jellyfin to pick it
+   up, asking it to scan the Music library after the first). Several songs at once
+   work too, mixed with your own. **Favouriting** (♥) a [D] song or album also keeps
+   it, without a playlist; it isn't a Jellyfin favourite yet: once the song shows up
+   without [D], favourite that one.
 5. **Radio** (Feishin's Track radio and Artist radio, Finamp's Instant Mix) is new
    music, like YouTube Music's radio: the song, then 25-100 songs from Deezer's radio
    for its artist (the artist and artists their listeners also play), leaving out what

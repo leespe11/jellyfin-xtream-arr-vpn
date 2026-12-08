@@ -226,6 +226,204 @@ index 0000000..2e198ba
 +        return sb.ToString();
 +    }
 +}
+diff --git a/allstarr/Controllers/JellyfinController.PlaylistAdd.cs b/allstarr/Controllers/JellyfinController.PlaylistAdd.cs
+new file mode 100644
+index 0000000..6b08388
+--- /dev/null
++++ b/allstarr/Controllers/JellyfinController.PlaylistAdd.cs
+@@ -0,0 +1,192 @@
++using System.Net.Http.Headers;
++using System.Text.Json;
++using allstarr.Services.Common;
++using Microsoft.AspNetCore.Mvc;
++
++namespace allstarr.Controllers;
++
++/// <summary>
++/// Add to Playlist works on songs you don't have: an external song added to a Jellyfin
++/// playlist is kept (downloaded into the kept folder, like favouriting it), and once
++/// Jellyfin has picked the file up, that library song goes into the playlist. Songs
++/// already in the library are added at once, as before. The app gets its answer right
++/// away; the external songs show up in the playlist a minute or two later.
++/// </summary>
++public partial class JellyfinController
++{
++    private static readonly TimeSpan PlaylistAddWait = TimeSpan.FromMinutes(10);
++    private static readonly TimeSpan PlaylistAddPoll = TimeSpan.FromSeconds(10);
++    private static readonly TimeSpan PlaylistAddScanAfter = TimeSpan.FromSeconds(60);
++
++    [HttpPost("Playlists/{playlistId}/Items")]
++    public async Task<IActionResult> AddToPlaylist(string playlistId, [FromQuery] string? ids, [FromQuery] string? userId)
++    {
++        var all = (ids ?? string.Empty)
++            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
++            .ToList();
++        var external = all.Where(id => _localLibraryService.ParseExternalId(id) is { isExternal: true, type: "song" }).ToList();
++        // Other external items (albums, artists) can't go in a Jellyfin playlist.
++        var local = all.Where(id => !_localLibraryService.ParseExternalId(id).isExternal).ToList();
++        userId ??= Request.Query["UserId"].FirstOrDefault() ?? _settings.UserId;
++
++        if (local.Count > 0 || external.Count == 0)
++        {
++            var endpoint = $"Playlists/{Uri.EscapeDataString(playlistId)}/Items?ids={string.Join(',', local)}";
++            if (!string.IsNullOrEmpty(userId))
++            {
++                endpoint += $"&userId={Uri.EscapeDataString(userId)}";
++            }
++
++            var (_, statusCode) = await _proxyService.SendAsync(HttpMethod.Post, endpoint, null, Request.Headers);
++            if (statusCode >= 400 && external.Count == 0)
++            {
++                return StatusCode(statusCode);
++            }
++        }
++
++        if (external.Count > 0)
++        {
++            // Everything the background work needs, taken now: the request is over by then.
++            var auth = AuthHeaderHelper.GetForwardAuthHeader(Request.Headers);
++            var httpClientFactory = HttpContext.RequestServices.GetRequiredService<IHttpClientFactory>();
++            _logger.LogInformation("Add to playlist {PlaylistId}: keeping {Count} external song(s) first", playlistId, external.Count);
++            _ = Task.Run(() => AddExternalSongsToPlaylistAsync(playlistId, userId, external, auth, httpClientFactory));
++        }
++
++        return NoContent();
++    }
++
++    private async Task AddExternalSongsToPlaylistAsync(
++        string playlistId, string? userId, List<string> songIds,
++        (string Name, string Value)? clientAuth, IHttpClientFactory httpClientFactory)
++    {
++        var client = httpClientFactory.CreateClient();
++        foreach (var songId in songIds)
++        {
++            try
++            {
++                var (_, provider, externalId) = _localLibraryService.ParseSongId(songId);
++                await CopyExternalTrackToKeptAsync(songId, provider!, externalId!);
++
++                var relativePath = FindKeptRelativePath(provider!, externalId!);
++                if (relativePath == null)
++                {
++                    _logger.LogWarning("Add to playlist: {SongId} could not be kept, so it wasn't added", songId);
++                    continue;
++                }
++
++                var libraryId = await WaitForLibrarySongAsync(client, relativePath, userId);
++                if (libraryId == null)
++                {
++                    _logger.LogWarning("Add to playlist: Jellyfin hasn't picked up {Path} after {Minutes} minutes; add it by hand once it shows up",
++                        relativePath, PlaylistAddWait.TotalMinutes);
++                    continue;
++                }
++
++                var url = $"Playlists/{Uri.EscapeDataString(playlistId)}/Items?ids={libraryId}" +
++                          (string.IsNullOrEmpty(userId) ? "" : $"&userId={Uri.EscapeDataString(userId)}");
++                using var response = await PlaylistAddSendAsync(client, HttpMethod.Post, url, clientAuth);
++                if (response.IsSuccessStatusCode)
++                {
++                    _logger.LogInformation("Add to playlist: kept {Path} and added it to playlist {PlaylistId}", relativePath, playlistId);
++                }
++                else
++                {
++                    _logger.LogWarning("Add to playlist: Jellyfin answered {Status} adding {Path} to playlist {PlaylistId}",
++                        (int)response.StatusCode, relativePath, playlistId);
++                }
++            }
++            catch (Exception ex)
++            {
++                _logger.LogError(ex, "Add to playlist failed for {SongId}", songId);
++            }
++        }
++    }
++
++    // The kept file's path under the kept folder ("Artist/Album/01 - Title [deezer-123].mp3").
++    private string? FindKeptRelativePath(string provider, string externalId)
++    {
++        var keptRoot = Path.Combine(_configuration["Library:DownloadPath"] ?? "./downloads", "kept");
++        if (!Directory.Exists(keptRoot))
++        {
++            return null;
++        }
++
++        var file = Directory
++            .EnumerateFiles(keptRoot, $"*[{provider}-{externalId}]*", SearchOption.AllDirectories)
++            .FirstOrDefault(IsKeptAudioFile);
++        return file == null ? null : Path.GetRelativePath(keptRoot, file).Replace('\\', '/');
++    }
++
++    // Waits for Jellyfin to list the kept file (its real-time monitoring usually takes
++    // seconds); after a minute, asks it to scan the Music library once.
++    private async Task<string?> WaitForLibrarySongAsync(HttpClient client, string relativePath, string? userId)
++    {
++        var suffix = "/" + relativePath;
++        var started = DateTime.UtcNow;
++        var scanned = false;
++        while (DateTime.UtcNow - started < PlaylistAddWait)
++        {
++            var query = "Items?Recursive=true&IncludeItemTypes=Audio&SortBy=DateCreated&SortOrder=Descending&Limit=200&Fields=Path";
++            if (!string.IsNullOrEmpty(_settings.LibraryId))
++            {
++                query += $"&ParentId={Uri.EscapeDataString(_settings.LibraryId)}";
++            }
++
++            if (!string.IsNullOrEmpty(userId))
++            {
++                query += $"&userId={Uri.EscapeDataString(userId)}";
++            }
++
++            using (var response = await PlaylistAddSendAsync(client, HttpMethod.Get, query, null))
++            {
++                if (response.IsSuccessStatusCode)
++                {
++                    using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
++                    if (doc.RootElement.TryGetProperty("Items", out var items) && items.ValueKind == JsonValueKind.Array)
++                    {
++                        foreach (var item in items.EnumerateArray())
++                        {
++                            var path = item.TryGetProperty("Path", out var p) ? p.GetString()?.Replace('\\', '/') : null;
++                            if (path != null && path.EndsWith(suffix, StringComparison.Ordinal))
++                            {
++                                return item.GetProperty("Id").GetString();
++                            }
++                        }
++                    }
++                }
++            }
++
++            if (!scanned && DateTime.UtcNow - started > PlaylistAddScanAfter && !string.IsNullOrEmpty(_settings.LibraryId))
++            {
++                scanned = true;
++                using var _ = await PlaylistAddSendAsync(client, HttpMethod.Post,
++                    $"Items/{Uri.EscapeDataString(_settings.LibraryId)}/Refresh?Recursive=true&MetadataRefreshMode=Default&ImageRefreshMode=Default&ReplaceAllMetadata=false&ReplaceAllImages=false",
++                    null);
++                _logger.LogInformation("Add to playlist: asked Jellyfin to scan the Music library for {Path}", relativePath);
++            }
++
++            await Task.Delay(PlaylistAddPoll);
++        }
++
++        return null;
++    }
++
++    // To Jellyfin with the app's own login when there is one, otherwise Allstarr's API key.
++    private async Task<HttpResponseMessage> PlaylistAddSendAsync(
++        HttpClient client, HttpMethod method, string pathAndQuery, (string Name, string Value)? clientAuth)
++    {
++        var request = new HttpRequestMessage(method, $"{_settings.Url?.TrimEnd('/')}/{pathAndQuery}");
++        if (clientAuth is { } auth)
++        {
++            request.Headers.TryAddWithoutValidation(auth.Name, auth.Value);
++        }
++        else
++        {
++            request.Headers.TryAddWithoutValidation("Authorization", $"MediaBrowser Token=\"{_settings.ApiKey}\"");
++        }
++
++        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
++        return await client.SendAsync(request);
++    }
++}
 diff --git a/allstarr/Controllers/JellyfinController.cs b/allstarr/Controllers/JellyfinController.cs
 index e1f3840..8231bf4 100644
 --- a/allstarr/Controllers/JellyfinController.cs
