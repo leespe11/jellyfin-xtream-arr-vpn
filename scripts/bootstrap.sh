@@ -683,14 +683,14 @@ else
   fi
   say "Allstarr's source: $(grep -m1 '^MUSIC_SERVICE=' "$ALLSTARR_ENV" | cut -d= -f2-)"
   # Plays of songs you don't have ([D]) never reach Jellyfin, so its ListenBrainz plugin
-  # can't send them; Allstarr does, and only those (the plugin sends the library's).
-  if [ -n "$LB_TOKEN" ]; then
-    file_set "$ALLSTARR_ENV" SCROBBLING_ENABLED true
-    file_set "$ALLSTARR_ENV" SCROBBLING_LISTENBRAINZ_ENABLED true
-    file_set "$ALLSTARR_ENV" SCROBBLING_LISTENBRAINZ_USER_TOKEN "$LB_TOKEN"
-    file_set "$ALLSTARR_ENV" SCROBBLING_LOCAL_TRACKS_ENABLED false
-    say "Allstarr sends plays of songs you don't have to ListenBrainz ($LB_USER)"
-  fi
+  # can't send them; Allstarr does, and only those (the plugin sends the library's). Each
+  # person's go to the token they entered in that plugin (the patch). Allstarr keeps no
+  # token of its own, so nobody's plays land in someone else's account.
+  file_set "$ALLSTARR_ENV" SCROBBLING_ENABLED true
+  file_set "$ALLSTARR_ENV" SCROBBLING_LISTENBRAINZ_ENABLED true
+  file_set "$ALLSTARR_ENV" SCROBBLING_LISTENBRAINZ_USER_TOKEN ""
+  file_set "$ALLSTARR_ENV" SCROBBLING_LOCAL_TRACKS_ENABLED false
+  say "Allstarr sends each person's plays of songs you don't have to their own ListenBrainz account"
   if $FILE_CHANGED; then
     docker compose restart allstarr >/dev/null && say "Allstarr's settings updated; restarted it" \
       || problem "allstarr: could not restart it"

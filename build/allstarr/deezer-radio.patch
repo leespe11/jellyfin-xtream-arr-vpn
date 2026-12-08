@@ -226,6 +226,56 @@ index 0000000..2e198ba
 +        return sb.ToString();
 +    }
 +}
+diff --git a/allstarr/Controllers/JellyfinController.ListenBrainzUsers.cs b/allstarr/Controllers/JellyfinController.ListenBrainzUsers.cs
+new file mode 100644
+index 0000000..41b99c2
+--- /dev/null
++++ b/allstarr/Controllers/JellyfinController.ListenBrainzUsers.cs
+@@ -0,0 +1,16 @@
++using allstarr.Services.Scrobbling;
++
++namespace allstarr.Controllers;
++
++public partial class JellyfinController
++{
++    // Each person's plays go to their own ListenBrainz account (see ListenBrainzUserTokens).
++    private async Task RememberListenBrainzUserAsync(string? deviceId)
++    {
++        var users = HttpContext.RequestServices.GetService<ListenBrainzUserTokens>();
++        if (users != null)
++        {
++            await users.RememberAsync(deviceId, Request.Headers);
++        }
++    }
++}
+diff --git a/allstarr/Controllers/JellyfinController.PlaybackSessions.cs b/allstarr/Controllers/JellyfinController.PlaybackSessions.cs
+index 3129746..bfcc5f0 100644
+--- a/allstarr/Controllers/JellyfinController.PlaybackSessions.cs
++++ b/allstarr/Controllers/JellyfinController.PlaybackSessions.cs
+@@ -131,6 +131,7 @@ public partial class JellyfinController
+             // Track the playing item for scrobbling on session cleanup (local tracks only)
+             var (deviceId, client, device, version) = ExtractDeviceInfo(Request.Headers);
+             deviceId = ResolveDeviceId(deviceId, doc.RootElement);
++            await RememberListenBrainzUserAsync(deviceId);
+ 
+             // Only update session for local tracks - external tracks don't need session tracking
+             if (!string.IsNullOrEmpty(deviceId) && !string.IsNullOrEmpty(itemId))
+@@ -496,6 +497,7 @@ public partial class JellyfinController
+             playSessionId = ParsePlaybackSessionId(doc.RootElement);
+ 
+             deviceId = ResolveDeviceId(deviceId, doc.RootElement);
++            await RememberListenBrainzUserAsync(deviceId);
+ 
+             if (string.IsNullOrWhiteSpace(itemId))
+             {
+@@ -1216,6 +1218,7 @@ public partial class JellyfinController
+             playSessionId = ParsePlaybackSessionId(doc.RootElement);
+ 
+             deviceId = ResolveDeviceId(deviceId, doc.RootElement);
++            await RememberListenBrainzUserAsync(deviceId);
+ 
+             // Some clients send stop without ItemId. Recover from tracked session state when possible.
+             if (string.IsNullOrWhiteSpace(itemId) && !string.IsNullOrWhiteSpace(deviceId))
 diff --git a/allstarr/Controllers/JellyfinController.PlaylistAdd.cs b/allstarr/Controllers/JellyfinController.PlaylistAdd.cs
 new file mode 100644
 index 0000000..6b08388
@@ -504,6 +554,35 @@ index e1f3840..8231bf4 100644
          return HandleProxyResponse(result, statusCode);
      }
  
+diff --git a/allstarr/Models/Scrobbling/ScrobbleTrack.cs b/allstarr/Models/Scrobbling/ScrobbleTrack.cs
+index b937102..6267b9a 100644
+--- a/allstarr/Models/Scrobbling/ScrobbleTrack.cs
++++ b/allstarr/Models/Scrobbling/ScrobbleTrack.cs
+@@ -14,6 +14,12 @@ public record ScrobbleTrack
+     /// Artist name (required).
+     /// </summary>
+     public required string Artist { get; init; }
++
++    /// <summary>
++    /// ListenBrainz token of the person playing it (from Jellyfin's ListenBrainz plugin):
++    /// null for Allstarr's own token, empty for none (not sent).
++    /// </summary>
++    public string? ListenBrainzUserToken { get; init; }
+     
+     /// <summary>
+     /// Album name (optional).
+diff --git a/allstarr/Program.cs b/allstarr/Program.cs
+index d27f29b..7ad41ec 100644
+--- a/allstarr/Program.cs
++++ b/allstarr/Program.cs
+@@ -787,6 +787,7 @@ builder.Services.AddHttpClient("ListenBrainz", client =>
+ // Register scrobbling services
+ builder.Services.AddSingleton<IScrobblingService, LastFmScrobblingService>();
+ builder.Services.AddSingleton<IScrobblingService, ListenBrainzScrobblingService>();
++builder.Services.AddSingleton<ListenBrainzUserTokens>();
+ builder.Services.AddSingleton<ScrobblingOrchestrator>();
+ builder.Services.AddSingleton<ScrobblingHelper>();
+ 
 diff --git a/allstarr/Services/Deezer/DeezerMetadataService.cs b/allstarr/Services/Deezer/DeezerMetadataService.cs
 index cfce1a1..14b3872 100644
 --- a/allstarr/Services/Deezer/DeezerMetadataService.cs
@@ -556,3 +635,341 @@ index cfce1a1..14b3872 100644
      private Song ParseDeezerTrack(JsonElement track, int? fallbackTrackNumber = null, string? albumArtist = null)
      {
          var externalId = track.GetProperty("id").GetInt64().ToString();
+diff --git a/allstarr/Services/Scrobbling/ListenBrainzScrobblingService.cs b/allstarr/Services/Scrobbling/ListenBrainzScrobblingService.cs
+index 1653b8e..ef68fb0 100644
+--- a/allstarr/Services/Scrobbling/ListenBrainzScrobblingService.cs
++++ b/allstarr/Services/Scrobbling/ListenBrainzScrobblingService.cs
+@@ -22,7 +22,8 @@ public class ListenBrainzScrobblingService : IScrobblingService
+     private readonly ILogger<ListenBrainzScrobblingService> _logger;
+     
+     public string ServiceName => "ListenBrainz";
+-    public bool IsEnabled => _settings.Enabled && !string.IsNullOrEmpty(_settings.UserToken);
++    // A token can also come per person from Jellyfin's ListenBrainz plugin (ListenBrainzUserTokens).
++    public bool IsEnabled => _settings.Enabled;
+     
+     public ListenBrainzScrobblingService(
+         IOptions<ScrobblingSettings> settings,
+@@ -68,8 +69,14 @@ public class ListenBrainzScrobblingService : IScrobblingService
+         
+         try
+         {
++            var token = track.ListenBrainzUserToken ?? _settings.UserToken;
++            if (string.IsNullOrEmpty(token))
++            {
++                return ScrobbleResult.CreateIgnored("No ListenBrainz token for whoever is playing", 0);
++            }
++
+             var payload = BuildListenPayload("playing_now", new[] { track });
+-            var response = await SendRequestAsync("/submit-listens", payload, cancellationToken);
++            var response = await SendRequestAsync("/submit-listens", payload, cancellationToken, token);
+             
+             if (response.Success)
+             {
+@@ -108,8 +115,14 @@ public class ListenBrainzScrobblingService : IScrobblingService
+         
+         try
+         {
++            var token = track.ListenBrainzUserToken ?? _settings.UserToken;
++            if (string.IsNullOrEmpty(token))
++            {
++                return ScrobbleResult.CreateIgnored("No ListenBrainz token for whoever is playing", 0);
++            }
++
+             var payload = BuildListenPayload("single", new[] { track });
+-            var response = await SendRequestAsync("/submit-listens", payload, cancellationToken);
++            var response = await SendRequestAsync("/submit-listens", payload, cancellationToken, token);
+             
+             if (response.Success)
+             {
+@@ -264,7 +277,7 @@ public class ListenBrainzScrobblingService : IScrobblingService
+     /// <summary>
+     /// Sends HTTP POST request to ListenBrainz API.
+     /// </summary>
+-    private async Task<ScrobbleResult> SendRequestAsync(string endpoint, string jsonPayload, CancellationToken cancellationToken)
++    private async Task<ScrobbleResult> SendRequestAsync(string endpoint, string jsonPayload, CancellationToken cancellationToken, string? token = null)
+     {
+         try
+         {
+@@ -273,7 +286,7 @@ public class ListenBrainzScrobblingService : IScrobblingService
+                 Content = new StringContent(jsonPayload, Encoding.UTF8, "application/json")
+             };
+             
+-            request.Headers.Add("Authorization", $"Token {_settings.UserToken}");
++            request.Headers.Add("Authorization", $"Token {token ?? _settings.UserToken}");
+             
+             var response = await _httpClient.SendAsync(request, cancellationToken);
+             var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
+diff --git a/allstarr/Services/Scrobbling/ListenBrainzUserTokens.cs b/allstarr/Services/Scrobbling/ListenBrainzUserTokens.cs
+new file mode 100644
+index 0000000..f294729
+--- /dev/null
++++ b/allstarr/Services/Scrobbling/ListenBrainzUserTokens.cs
+@@ -0,0 +1,218 @@
++using System.Collections.Concurrent;
++using System.Text;
++using System.Text.Json;
++using Microsoft.Extensions.Options;
++using allstarr.Models.Settings;
++using allstarr.Services.Common;
++
++namespace allstarr.Services.Scrobbling;
++
++/// <summary>
++/// Each person's plays go to their own ListenBrainz account: the token each Jellyfin user
++/// entered in Jellyfin's ListenBrainz plugin (Dashboard → Plugins → ListenBrainz). Every
++/// playback report says which app is playing and carries that app's login; this works out
++/// whose login it is and remembers their token for that app (device).
++/// A person with no token in the plugin, or with sending listens turned off there, isn't
++/// scrobbled. Without the plugin, Allstarr's own token (SCROBBLING_LISTENBRAINZ_USER_TOKEN)
++/// is used for everyone, as before.
++/// </summary>
++public class ListenBrainzUserTokens
++{
++    private const string PluginId = "59b20823aafe454ca39317427f518631";
++    private static readonly TimeSpan UserCacheFor = TimeSpan.FromMinutes(30);
++    private static readonly TimeSpan PluginCacheFor = TimeSpan.FromMinutes(5);
++
++    private readonly JellyfinSettings _jellyfin;
++    private readonly ScrobblingSettings _scrobbling;
++    private readonly IHttpClientFactory _httpClientFactory;
++    private readonly ILogger<ListenBrainzUserTokens> _logger;
++
++    // Device → token; "" when that person has none.
++    private readonly ConcurrentDictionary<string, string> _deviceTokens = new();
++    // App login → Jellyfin user id.
++    private readonly ConcurrentDictionary<string, (string UserId, DateTime At)> _loginUsers = new();
++    private readonly SemaphoreSlim _pluginLock = new(1, 1);
++    private Dictionary<string, string>? _pluginTokens;
++    private DateTime _pluginReadAt = DateTime.MinValue;
++
++    public ListenBrainzUserTokens(
++        IOptions<JellyfinSettings> jellyfin,
++        IOptions<ScrobblingSettings> scrobbling,
++        IHttpClientFactory httpClientFactory,
++        ILogger<ListenBrainzUserTokens> logger)
++    {
++        _jellyfin = jellyfin.Value;
++        _scrobbling = scrobbling.Value;
++        _httpClientFactory = httpClientFactory;
++        _logger = logger;
++    }
++
++    /// <summary>
++    /// The token for plays on this device: null for Allstarr's own token (the plugin
++    /// can't be read, or the player isn't known yet), "" for none.
++    /// </summary>
++    public string? For(string deviceId) => _deviceTokens.TryGetValue(deviceId, out var token) ? token : null;
++
++    public async Task RememberAsync(string? deviceId, IHeaderDictionary headers)
++    {
++        if (!_scrobbling.Enabled || !_scrobbling.ListenBrainz.Enabled || string.IsNullOrEmpty(deviceId))
++        {
++            return;
++        }
++
++        try
++        {
++            var userId = await UserIdAsync(headers);
++            if (userId == null)
++            {
++                return;
++            }
++
++            var tokens = await PluginTokensAsync();
++            if (tokens == null)
++            {
++                _deviceTokens.TryRemove(deviceId, out _);
++                return;
++            }
++
++            var token = tokens.TryGetValue(userId, out var t) ? t : "";
++            if (!_deviceTokens.TryGetValue(deviceId, out var before) || before != token)
++            {
++                _logger.LogInformation(token.Length > 0
++                        ? "ListenBrainz: plays on device {DeviceId} go to Jellyfin user {UserId}'s account"
++                        : "ListenBrainz: device {DeviceId} is Jellyfin user {UserId}, who has no token in the ListenBrainz plugin; their plays aren't sent",
++                    deviceId, userId);
++            }
++
++            _deviceTokens[deviceId] = token;
++        }
++        catch (Exception ex)
++        {
++            _logger.LogDebug(ex, "ListenBrainz: could not work out who is playing on {DeviceId}", deviceId);
++        }
++    }
++
++    private async Task<string?> UserIdAsync(IHeaderDictionary headers)
++    {
++        var auth = AuthHeaderHelper.GetForwardAuthHeader(headers);
++        if (auth is not { } login)
++        {
++            return null;
++        }
++
++        var key = login.Name + ":" + login.Value;
++        if (_loginUsers.TryGetValue(key, out var known) && DateTime.UtcNow - known.At < UserCacheFor)
++        {
++            return known.UserId;
++        }
++
++        using var request = new HttpRequestMessage(HttpMethod.Get, $"{_jellyfin.Url?.TrimEnd('/')}/Users/Me");
++        request.Headers.TryAddWithoutValidation(login.Name, login.Value);
++        using var response = await _httpClientFactory.CreateClient().SendAsync(request);
++        if (!response.IsSuccessStatusCode)
++        {
++            return null;
++        }
++
++        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
++        var userId = doc.RootElement.TryGetProperty("Id", out var id) ? NormalizeId(id.GetString()) : null;
++        if (userId != null)
++        {
++            _loginUsers[key] = (userId, DateTime.UtcNow);
++        }
++
++        return userId;
++    }
++
++    // Jellyfin user id → ListenBrainz token, from the plugin's settings; null without the plugin.
++    private async Task<Dictionary<string, string>?> PluginTokensAsync()
++    {
++        if (DateTime.UtcNow - _pluginReadAt < PluginCacheFor)
++        {
++            return _pluginTokens;
++        }
++
++        await _pluginLock.WaitAsync();
++        try
++        {
++            if (DateTime.UtcNow - _pluginReadAt < PluginCacheFor)
++            {
++                return _pluginTokens;
++            }
++
++            using var request = new HttpRequestMessage(HttpMethod.Get,
++                $"{_jellyfin.Url?.TrimEnd('/')}/Plugins/{PluginId}/Configuration");
++            request.Headers.TryAddWithoutValidation("Authorization", $"MediaBrowser Token=\"{_jellyfin.ApiKey}\"");
++            using var response = await _httpClientFactory.CreateClient().SendAsync(request);
++
++            if (response.IsSuccessStatusCode)
++            {
++                _pluginTokens = ParsePluginTokens(await response.Content.ReadAsStringAsync());
++            }
++            else if ((int)response.StatusCode == 404)
++            {
++                _pluginTokens = null;
++                _logger.LogInformation("ListenBrainz: Jellyfin's ListenBrainz plugin isn't installed; using Allstarr's own token for everyone");
++            }
++            else
++            {
++                // Keep what we had; try again next time.
++                _logger.LogWarning("ListenBrainz: Jellyfin answered {Status} for the ListenBrainz plugin's settings", (int)response.StatusCode);
++                return _pluginTokens;
++            }
++
++            _pluginReadAt = DateTime.UtcNow;
++            return _pluginTokens;
++        }
++        finally
++        {
++            _pluginLock.Release();
++        }
++    }
++
++    private static Dictionary<string, string> ParsePluginTokens(string json)
++    {
++        var tokens = new Dictionary<string, string>();
++        using var doc = JsonDocument.Parse(json);
++        if (!doc.RootElement.TryGetProperty("UserConfigs", out var users) || users.ValueKind != JsonValueKind.Array)
++        {
++            return tokens;
++        }
++
++        foreach (var user in users.EnumerateArray())
++        {
++            var userId = user.TryGetProperty("JellyfinUserId", out var id) ? NormalizeId(id.GetString()) : null;
++            if (userId == null)
++            {
++                continue;
++            }
++
++            var submit = user.TryGetProperty("IsListenSubmitEnabled", out var s) && s.ValueKind == JsonValueKind.True;
++            var stored = user.TryGetProperty("ApiToken", out var t) ? t.GetString() : null;
++            tokens[userId] = submit ? DecodeToken(stored) : "";
++        }
++
++        return tokens;
++    }
++
++    // The plugin keeps the token base64-encoded.
++    private static string DecodeToken(string? stored)
++    {
++        if (string.IsNullOrWhiteSpace(stored))
++        {
++            return "";
++        }
++
++        try
++        {
++            return Encoding.UTF8.GetString(Convert.FromBase64String(stored)).Trim();
++        }
++        catch (FormatException)
++        {
++            return stored.Trim();
++        }
++    }
++
++    private static string? NormalizeId(string? id) =>
++        string.IsNullOrWhiteSpace(id) ? null : id.Replace("-", "").ToLowerInvariant();
++}
+diff --git a/allstarr/Services/Scrobbling/ScrobblingOrchestrator.cs b/allstarr/Services/Scrobbling/ScrobblingOrchestrator.cs
+index e2a8651..5d9e792 100644
+--- a/allstarr/Services/Scrobbling/ScrobblingOrchestrator.cs
++++ b/allstarr/Services/Scrobbling/ScrobblingOrchestrator.cs
+@@ -14,15 +14,18 @@ public class ScrobblingOrchestrator
+     private readonly IEnumerable<IScrobblingService> _scrobblingServices;
+     private readonly ScrobblingSettings _settings;
+     private readonly ILogger<ScrobblingOrchestrator> _logger;
++    private readonly ListenBrainzUserTokens? _listenBrainzUsers;
+     private readonly ConcurrentDictionary<string, PlaybackSession> _sessions = new();
+     private readonly Timer _cleanupTimer;
+     
+     public ScrobblingOrchestrator(
+         IEnumerable<IScrobblingService> scrobblingServices,
+         IOptions<ScrobblingSettings> settings,
+-        ILogger<ScrobblingOrchestrator> logger)
++        ILogger<ScrobblingOrchestrator> logger,
++        ListenBrainzUserTokens? listenBrainzUsers = null)
+     {
+         _scrobblingServices = scrobblingServices;
++        _listenBrainzUsers = listenBrainzUsers;
+         _settings = settings.Value;
+         _logger = logger;
+         
+@@ -68,7 +71,11 @@ public class ScrobblingOrchestrator
+         {
+             SessionId = sessionId,
+             DeviceId = deviceId,
+-            Track = track with { Timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds() },
++            Track = track with
++            {
++                Timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
++                ListenBrainzUserToken = _listenBrainzUsers?.For(deviceId)
++            },
+             StartTime = DateTime.UtcNow,
+             LastPositionSeconds = 0,
+             LastActivity = DateTime.UtcNow
+@@ -99,7 +106,11 @@ public class ScrobblingOrchestrator
+         if (session == null)
+         {
+             var inferredStartTime = DateTimeOffset.UtcNow.AddSeconds(-Math.Max(positionSeconds, 0)).ToUnixTimeSeconds();
+-            var recoveredTrack = track with { Timestamp = inferredStartTime };
++            var recoveredTrack = track with
++            {
++                Timestamp = inferredStartTime,
++                ListenBrainzUserToken = _listenBrainzUsers?.For(deviceId)
++            };
+ 
+             var sessionId = $"{deviceId}:{track.Artist}:{track.Title}:{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}";
+             session = new PlaybackSession

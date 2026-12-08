@@ -511,6 +511,7 @@ YouTube Music's discovery, without keeping everything it suggests:
 1. **ListenBrainz** (free, [listenbrainz.org](https://listenbrainz.org)) learns your
    taste from what you play. `bootstrap.sh` installs its Jellyfin plugin, which sends
    the Jellyfin admin's plays and favourites there from every app (Finamp, Feishin...).
+   Allstarr sends plays of songs you don't have ([D]) too.
    Each Monday it makes you a **Weekly Exploration** playlist: about 50 songs you
    haven't heard, by artists like the ones you play.
 2. **Explo** fetches that playlist every Tuesday, downloads the songs from YouTube into
@@ -523,6 +524,12 @@ put both in `.env` (`LISTENBRAINZ_USER`, `LISTENBRAINZ_TOKEN`) and run `bootstra
 again. The first playlist comes after about a week of plays. Explo's page,
 `http://<server>:7288` (admin login), runs it now, changes the day, or adds the
 Weekly Jams playlist (songs you already like).
+
+**Someone else on your Jellyfin** gets their own ListenBrainz account: they sign up,
+and in **Dashboard → Plugins → ListenBrainz** you pick their Jellyfin user and paste
+their token. Their plays then go to their account, [D] songs included (Allstarr uses
+the token in that plugin for whoever is playing). Without a token there, their plays
+aren't sent anywhere. Discover Weekly from Explo is only the admin's.
 
 ### Any song from Finamp or Feishin (Allstarr)
 
