@@ -204,7 +204,7 @@ services:
   # Built once, when this tag is missing (a few minutes); a new tag rebuilds it. To go
   # back to the published image: image: ghcr.io/sopat712/allstarr:2.0.5, no build.
   allstarr:
-    image: allstarr-deezer-radio:2.0.5-4
+    image: allstarr-deezer-radio:2.0.5-5
     build:
       context: ./build/allstarr
       args:

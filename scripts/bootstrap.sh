@@ -671,6 +671,9 @@ else
   # Apps search inside the library you picked; Allstarr only adds songs you don't have
   # when that library is this one (it doesn't use its own auto-detection there).
   file_set "$ALLSTARR_ENV" JELLYFIN_LIBRARY_ID "$(lib_id Music)"
+  # Its kept folder as Jellyfin sees it (YOUTUBE_DIR is /media/youtube there): a song
+  # added to a playlist has Jellyfin look at just that folder, so it's in within seconds.
+  file_set "$ALLSTARR_ENV" JELLYFIN_KEPT_PATH /media/youtube/Allstarr
   file_set "$ALLSTARR_ENV" ADMIN_TRUSTED_SUBNETS "$(env_val LAN_SUBNETS)"
   # A Deezer account in .env makes Deezer its source; without one, the file decides
   # (SquidWTF unless you changed it).

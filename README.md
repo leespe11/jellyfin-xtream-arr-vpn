@@ -545,8 +545,11 @@ the app. **Allstarr** sits between the app and Jellyfin:
    24 hours, then is deleted.
 4. **Add it to a playlist** to keep it: it downloads to `YOUTUBE_DIR/Allstarr`, shows
    up in the Music library like any other song, and that copy goes into the playlist,
-   usually within a minute (Allstarr waits up to 10 minutes for Jellyfin to pick it
-   up, asking it to scan the Music library after the first). Several songs at once
+   usually within seconds: Allstarr has Jellyfin look at just that folder, and the app
+   gets its answer once the song is in, so it shows when the playlist reloads. If
+   Jellyfin is slow, it carries on in the background (up to 10 minutes, scanning the
+   whole Music library after the first) and shows up after reopening the playlist.
+   Several songs at once
    work too, mixed with your own. **Favouriting** (♥) a [D] song or album also keeps
    it, without a playlist; it isn't a Jellyfin favourite yet: once the song shows up
    without [D], favourite that one.

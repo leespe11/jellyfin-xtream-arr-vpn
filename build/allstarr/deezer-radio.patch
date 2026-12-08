@@ -278,10 +278,10 @@ index 3129746..bfcc5f0 100644
              if (string.IsNullOrWhiteSpace(itemId) && !string.IsNullOrWhiteSpace(deviceId))
 diff --git a/allstarr/Controllers/JellyfinController.PlaylistAdd.cs b/allstarr/Controllers/JellyfinController.PlaylistAdd.cs
 new file mode 100644
-index 0000000..6b08388
+index 0000000..3c6712f
 --- /dev/null
 +++ b/allstarr/Controllers/JellyfinController.PlaylistAdd.cs
-@@ -0,0 +1,192 @@
+@@ -0,0 +1,264 @@
 +using System.Net.Http.Headers;
 +using System.Text.Json;
 +using allstarr.Services.Common;
@@ -293,14 +293,19 @@ index 0000000..6b08388
 +/// Add to Playlist works on songs you don't have: an external song added to a Jellyfin
 +/// playlist is kept (downloaded into the kept folder, like favouriting it), and once
 +/// Jellyfin has picked the file up, that library song goes into the playlist. Songs
-+/// already in the library are added at once, as before. The app gets its answer right
-+/// away; the external songs show up in the playlist a minute or two later.
++/// already in the library are added at once, as before. Jellyfin is asked to look at just
++/// the kept folder (JELLYFIN_KEPT_PATH, the kept folder as Jellyfin sees it), so that
++/// takes seconds; the app's answer waits for it, up to PlaylistAddAnswerWait, so the app
++/// shows the song when it reloads the playlist. Past that it finishes in the background.
 +/// </summary>
 +public partial class JellyfinController
 +{
 +    private static readonly TimeSpan PlaylistAddWait = TimeSpan.FromMinutes(10);
-+    private static readonly TimeSpan PlaylistAddPoll = TimeSpan.FromSeconds(10);
++    private static readonly TimeSpan PlaylistAddPoll = TimeSpan.FromSeconds(2);
++    private static readonly TimeSpan PlaylistAddSlowPoll = TimeSpan.FromSeconds(10);
 +    private static readonly TimeSpan PlaylistAddScanAfter = TimeSpan.FromSeconds(60);
++    private static readonly TimeSpan PlaylistAddAnswerWait = TimeSpan.FromSeconds(25);
++    private static string? _keptFolderItemId;
 +
 +    [HttpPost("Playlists/{playlistId}/Items")]
 +    public async Task<IActionResult> AddToPlaylist(string playlistId, [FromQuery] string? ids, [FromQuery] string? userId)
@@ -334,7 +339,11 @@ index 0000000..6b08388
 +            var auth = AuthHeaderHelper.GetForwardAuthHeader(Request.Headers);
 +            var httpClientFactory = HttpContext.RequestServices.GetRequiredService<IHttpClientFactory>();
 +            _logger.LogInformation("Add to playlist {PlaylistId}: keeping {Count} external song(s) first", playlistId, external.Count);
-+            _ = Task.Run(() => AddExternalSongsToPlaylistAsync(playlistId, userId, external, auth, httpClientFactory));
++            var work = Task.Run(() => AddExternalSongsToPlaylistAsync(playlistId, userId, external, auth, httpClientFactory));
++            if (await Task.WhenAny(work, Task.Delay(PlaylistAddAnswerWait)) != work)
++            {
++                _logger.LogInformation("Add to playlist {PlaylistId}: still waiting for Jellyfin; finishing in the background", playlistId);
++            }
 +        }
 +
 +        return NoContent();
@@ -359,6 +368,7 @@ index 0000000..6b08388
 +                    continue;
 +                }
 +
++                await RefreshKeptFolderAsync(client);
 +                var libraryId = await WaitForLibrarySongAsync(client, relativePath, userId);
 +                if (libraryId == null)
 +                {
@@ -450,10 +460,72 @@ index 0000000..6b08388
 +                _logger.LogInformation("Add to playlist: asked Jellyfin to scan the Music library for {Path}", relativePath);
 +            }
 +
-+            await Task.Delay(PlaylistAddPoll);
++            await Task.Delay(DateTime.UtcNow - started < PlaylistAddScanAfter ? PlaylistAddPoll : PlaylistAddSlowPoll);
 +        }
 +
 +        return null;
++    }
++
++    // Asks Jellyfin to look at the kept folder only (new artist and album folders included),
++    // which takes seconds, where its own file watching often misses files another
++    // container writes. Needs JELLYFIN_KEPT_PATH; without it, the library scan after a
++    // minute does it.
++    private async Task RefreshKeptFolderAsync(HttpClient client)
++    {
++        var keptPath = _configuration["Jellyfin:KeptPath"]?.Replace('\\', '/').TrimEnd('/');
++        if (string.IsNullOrEmpty(keptPath) || string.IsNullOrEmpty(_settings.LibraryId))
++        {
++            return;
++        }
++
++        try
++        {
++            if (_keptFolderItemId == null)
++            {
++                var name = keptPath[(keptPath.LastIndexOf('/') + 1)..];
++                var query = $"Items?ParentId={Uri.EscapeDataString(_settings.LibraryId)}&Recursive=true&IsFolder=true" +
++                            $"&NameStartsWith={Uri.EscapeDataString(name)}&Fields=Path&Limit=50";
++                using var response = await PlaylistAddSendAsync(client, HttpMethod.Get, query, null);
++                if (response.IsSuccessStatusCode)
++                {
++                    using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
++                    if (doc.RootElement.TryGetProperty("Items", out var items) && items.ValueKind == JsonValueKind.Array)
++                    {
++                        foreach (var item in items.EnumerateArray())
++                        {
++                            var path = item.TryGetProperty("Path", out var p) ? p.GetString()?.Replace('\\', '/').TrimEnd('/') : null;
++                            if (string.Equals(path, keptPath, StringComparison.Ordinal))
++                            {
++                                _keptFolderItemId = item.GetProperty("Id").GetString();
++                                break;
++                            }
++                        }
++                    }
++                }
++            }
++
++            if (_keptFolderItemId == null)
++            {
++                _logger.LogWarning("Add to playlist: Jellyfin has no folder {Path} in the Music library (JELLYFIN_KEPT_PATH); waiting for its own scan", keptPath);
++                return;
++            }
++
++            using var refresh = await PlaylistAddSendAsync(client, HttpMethod.Post,
++                $"Items/{_keptFolderItemId}/Refresh?Recursive=true&MetadataRefreshMode=Default&ImageRefreshMode=Default&ReplaceAllMetadata=false&ReplaceAllImages=false",
++                null);
++            if (!refresh.IsSuccessStatusCode)
++            {
++                _logger.LogWarning("Add to playlist: Jellyfin answered {Status} to looking at {Path}", (int)refresh.StatusCode, keptPath);
++                if ((int)refresh.StatusCode == 404)
++                {
++                    _keptFolderItemId = null;
++                }
++            }
++        }
++        catch (Exception ex)
++        {
++            _logger.LogWarning(ex, "Add to playlist: could not ask Jellyfin to look at {Path}", keptPath);
++        }
 +    }
 +
 +    // To Jellyfin with the app's own login when there is one, otherwise Allstarr's API key.
@@ -583,6 +655,18 @@ index d27f29b..7ad41ec 100644
  builder.Services.AddSingleton<ScrobblingOrchestrator>();
  builder.Services.AddSingleton<ScrobblingHelper>();
  
+diff --git a/allstarr/Services/Common/RuntimeEnvConfiguration.cs b/allstarr/Services/Common/RuntimeEnvConfiguration.cs
+index 218d017..4a2ddd0 100644
+--- a/allstarr/Services/Common/RuntimeEnvConfiguration.cs
++++ b/allstarr/Services/Common/RuntimeEnvConfiguration.cs
+@@ -28,6 +28,7 @@ public static class RuntimeEnvConfiguration
+             ["JELLYFIN_USER_ID"] = ["Jellyfin:UserId"],
+             ["JELLYFIN_CLIENT_USERNAME"] = ["Jellyfin:ClientUsername"],
+             ["JELLYFIN_LIBRARY_ID"] = ["Jellyfin:LibraryId"],
++            ["JELLYFIN_KEPT_PATH"] = ["Jellyfin:KeptPath"],
+ 
+             ["LIBRARY_DOWNLOAD_PATH"] = ["Library:DownloadPath"],
+             ["LIBRARY_KEPT_PATH"] = ["Library:KeptPath"],
 diff --git a/allstarr/Services/Deezer/DeezerMetadataService.cs b/allstarr/Services/Deezer/DeezerMetadataService.cs
 index cfce1a1..14b3872 100644
 --- a/allstarr/Services/Deezer/DeezerMetadataService.cs
