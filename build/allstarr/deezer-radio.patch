@@ -1,9 +1,9 @@
 diff --git a/allstarr/Controllers/JellyfinController.DeezerRadio.cs b/allstarr/Controllers/JellyfinController.DeezerRadio.cs
 new file mode 100644
-index 0000000..72e5336
+index 0000000..2e198ba
 --- /dev/null
 +++ b/allstarr/Controllers/JellyfinController.DeezerRadio.cs
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,222 @@
 +using System.Text;
 +using System.Text.Json;
 +using allstarr.Models.Domain;
@@ -13,20 +13,18 @@ index 0000000..72e5336
 +namespace allstarr.Controllers;
 +
 +/// <summary>
-+/// Instant Mix with songs you don't have yet. When Deezer is the music service, a mix
-+/// is built from Deezer's artist radio (the seed's artist and artists listeners pair
-+/// with it), like a streaming service's song radio:
-+/// - from an external song: the song, then its artist's radio;
-+/// - from anything in the library (song, album, playlist, artist): the server's own
-+///   mix, with Deezer radio songs woven in (two new songs for each library song),
-+///   leaving out songs the library mix already has.
-+/// Without Deezer, or when Deezer has nothing, mixes work as before.
++/// Radio with songs you don't have yet. When Deezer is the music service, Instant Mix
++/// and similar songs (what apps' "Track radio" / "Artist radio" ask for) come from
++/// Deezer's artist radio: the seed's artist and artists listeners pair with it, like a
++/// streaming service's song radio.
++/// - From a song (external or in the library): the song, then its artist's radio.
++/// - From an album, playlist or artist in the library: the radio of the artists that
++///   come up most in the server's own mix for it.
++/// Songs the server's mix already has are left out, so the radio is new music. Without
++/// Deezer, or when Deezer has nothing, the server's own answer is used as before.
 +/// </summary>
 +public partial class JellyfinController
 +{
-+    // One library song in every this many mix songs, when a library mix is blended.
-+    private const int DeezerRadioLibraryEvery = 3;
-+
 +    private async Task<IActionResult?> TryDeezerRadioMixForExternalAsync(Song seed, int limit)
 +    {
 +        if (_metadataService is not DeezerMetadataService deezer ||
@@ -37,7 +35,7 @@ index 0000000..72e5336
 +        }
 +
 +        var artistId = seed.ArtistId.Replace("ext-deezer-artist-", "", StringComparison.OrdinalIgnoreCase);
-+        var radio = await deezer.GetArtistRadioAsync(artistId, limit, HttpContext.RequestAborted);
++        var radio = await deezer.GetArtistRadioAsync(artistId, DeezerRadioCount(limit), HttpContext.RequestAborted);
 +        if (radio.Count == 0)
 +        {
 +            return null;
@@ -52,15 +50,15 @@ index 0000000..72e5336
 +
 +        _logger.LogInformation("Deezer radio mix for {Title} by {Artist}: {Count} songs",
 +            seed.Title, seed.Artist, items.Count);
-+        return _responseBuilder.CreateJsonResponse(new
-+        {
-+            Items = items,
-+            TotalRecordCount = items.Count,
-+            StartIndex = 0
-+        });
++        return DeezerRadioResponse(items);
 +    }
 +
-+    private async Task<IActionResult?> TryDeezerRadioMixForLocalAsync(string itemId, int limit, JsonDocument localMix)
++    /// <param name="localResult">The server's own answer (mix or similar songs), used for
++    /// the artists of an album/playlist/artist and to leave out songs it already has.</param>
++    /// <param name="songsOnly">Only for a song seed (similar songs of an album or artist
++    /// keep the server's answer).</param>
++    private async Task<IActionResult?> TryDeezerRadioMixForLocalAsync(
++        string itemId, int limit, JsonDocument? localResult, bool songsOnly)
 +    {
 +        if (_metadataService is not DeezerMetadataService deezer)
 +        {
@@ -68,26 +66,31 @@ index 0000000..72e5336
 +        }
 +
 +        var cancellationToken = HttpContext.RequestAborted;
-+        var localItems = localMix.RootElement.TryGetProperty("Items", out var itemsElement) &&
++        var localItems = localResult != null &&
++                         localResult.RootElement.TryGetProperty("Items", out var itemsElement) &&
 +                         itemsElement.ValueKind == JsonValueKind.Array
 +            ? itemsElement.EnumerateArray().Select(e => e.Clone()).ToList()
 +            : new List<JsonElement>();
 +
-+        // Whose radio: a song's own artist; for an album, playlist or artist, the artists
-+        // that come up most in the library mix.
++        // Whose radio: a song's own (first) artist; for an album, playlist or artist, the
++        // artists that come up most in the server's mix.
 +        var seedArtists = new List<string>();
-+        string? seedTitle = null;
++        JsonElement? seedSong = null;
 +        var (seedDoc, _) = await _proxyService.GetItemAsync(itemId, Request.Headers);
 +        if (seedDoc != null &&
 +            seedDoc.RootElement.TryGetProperty("Type", out var typeElement) &&
 +            typeElement.GetString() == "Audio")
 +        {
-+            seedTitle = seedDoc.RootElement.TryGetProperty("Name", out var nameElement) ? nameElement.GetString() : null;
-+            var seedArtist = DeezerRadioArtistOf(seedDoc.RootElement);
++            seedSong = seedDoc.RootElement.Clone();
++            var seedArtist = DeezerRadioArtistOf(seedSong.Value);
 +            if (!string.IsNullOrWhiteSpace(seedArtist))
 +            {
 +                seedArtists.Add(seedArtist);
 +            }
++        }
++        else if (songsOnly)
++        {
++            return null;
 +        }
 +
 +        if (seedArtists.Count == 0)
@@ -107,7 +110,7 @@ index 0000000..72e5336
 +            return null;
 +        }
 +
-+        var perArtist = Math.Clamp(limit / seedArtists.Count + 10, 20, 100);
++        var perArtist = Math.Clamp(DeezerRadioCount(limit) / seedArtists.Count + 10, 25, 100);
 +        var radios = new List<List<Song>>();
 +        foreach (var name in seedArtists)
 +        {
@@ -122,13 +125,11 @@ index 0000000..72e5336
 +            radios.Add(await deezer.GetArtistRadioAsync(match.ExternalId, perArtist, cancellationToken));
 +        }
 +
-+        // Songs the library mix already has, and the seed itself, stay out.
-+        var owned = new HashSet<string>(localItems.Select(e => DeezerRadioKey(
-+            e.TryGetProperty("Name", out var n) ? n.GetString() : null,
-+            DeezerRadioArtistOf(e))));
-+        if (seedTitle != null)
++        // Songs the server's answer already has, and the seed itself, stay out.
++        var owned = new HashSet<string>(localItems.Select(e => DeezerRadioKey(DeezerRadioNameOf(e), DeezerRadioArtistOf(e))));
++        if (seedSong != null)
 +        {
-+            owned.Add(DeezerRadioKey(seedTitle, seedArtists[0]));
++            owned.Add(DeezerRadioKey(DeezerRadioNameOf(seedSong.Value), seedArtists[0]));
 +        }
 +
 +        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -138,8 +139,7 @@ index 0000000..72e5336
 +            foreach (var radio in radios.Where(r => i < r.Count))
 +            {
 +                var song = radio[i];
-+                var key = DeezerRadioKey(song.Title, song.Artist);
-+                if (seen.Add(song.ExternalId ?? song.Id) && owned.Add(key))
++                if (seen.Add(song.ExternalId ?? song.Id) && owned.Add(DeezerRadioKey(song.Title, song.Artist)))
 +                {
 +                    fresh.Add(song);
 +                }
@@ -152,22 +152,22 @@ index 0000000..72e5336
 +        }
 +
 +        var items = new List<object?>();
-+        int li = 0, fi = 0;
-+        while (items.Count < limit && (li < localItems.Count || fi < fresh.Count))
++        if (seedSong != null)
 +        {
-+            var libraryTurn = items.Count % DeezerRadioLibraryEvery == 0;
-+            if ((libraryTurn && li < localItems.Count) || fi >= fresh.Count)
-+            {
-+                items.Add(localItems[li++]);
-+            }
-+            else
-+            {
-+                items.Add(_responseBuilder.ConvertSongToJellyfinItem(fresh[fi++]));
-+            }
++            items.Add(seedSong.Value);
 +        }
 +
-+        _logger.LogInformation("Deezer radio mix for library item {ItemId} ({Artists}): {Local} library + {Fresh} new songs",
-+            itemId, string.Join(", ", seedArtists), li, fi);
++        items.AddRange(fresh
++            .Take(Math.Max(0, limit - items.Count))
++            .Select(s => (object?)_responseBuilder.ConvertSongToJellyfinItem(s)));
++
++        _logger.LogInformation("Deezer radio mix for library item {ItemId} ({Artists}): {Count} songs",
++            itemId, string.Join(", ", seedArtists), items.Count);
++        return DeezerRadioResponse(items);
++    }
++
++    private IActionResult DeezerRadioResponse(List<object?> items)
++    {
 +        return _responseBuilder.CreateJsonResponse(new
 +        {
 +            Items = items,
@@ -176,16 +176,33 @@ index 0000000..72e5336
 +        });
 +    }
 +
++    // Apps ask for anything from 10 to a few hundred songs; Deezer gives up to 100.
++    private static int DeezerRadioCount(int limit) => Math.Clamp(limit, 25, 100);
++
++    private static string? DeezerRadioNameOf(JsonElement item)
++    {
++        return item.TryGetProperty("Name", out var name) ? name.GetString() : null;
++    }
++
++    // The first artist: tags often hold several in one ("Majed; Luna Orbit").
 +    private static string? DeezerRadioArtistOf(JsonElement item)
 +    {
++        string? raw = null;
 +        if (item.TryGetProperty("Artists", out var artists) &&
 +            artists.ValueKind == JsonValueKind.Array &&
 +            artists.GetArrayLength() > 0)
 +        {
-+            return artists[0].GetString();
++            raw = artists[0].GetString();
 +        }
 +
-+        return item.TryGetProperty("AlbumArtist", out var albumArtist) ? albumArtist.GetString() : null;
++        if (string.IsNullOrWhiteSpace(raw) && item.TryGetProperty("AlbumArtist", out var albumArtist))
++        {
++            raw = albumArtist.GetString();
++        }
++
++        return raw?
++            .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
++            .FirstOrDefault();
 +    }
 +
 +    private static string DeezerRadioKey(string? title, string? artist)
@@ -210,10 +227,48 @@ index 0000000..72e5336
 +    }
 +}
 diff --git a/allstarr/Controllers/JellyfinController.cs b/allstarr/Controllers/JellyfinController.cs
-index e1f3840..9f54a76 100644
+index e1f3840..8231bf4 100644
 --- a/allstarr/Controllers/JellyfinController.cs
 +++ b/allstarr/Controllers/JellyfinController.cs
-@@ -1187,6 +1187,13 @@ public partial class JellyfinController : ControllerBase
+@@ -1113,6 +1113,13 @@ public partial class JellyfinController : ControllerBase
+                     });
+                 }
+ 
++                // Deezer: its artist radio (similar artists), like a streaming song radio
++                var deezerRadioSimilar = await TryDeezerRadioMixForExternalAsync(song, limit);
++                if (deezerRadioSimilar != null)
++                {
++                    return deezerRadioSimilar;
++                }
++
+                 // Search for similar songs using artist and genre
+                 var searchQuery = $"{song.Artist}";
+                 var searchResult = await _metadataService.SearchSongsAsync(searchQuery, limit);
+@@ -1155,6 +1162,23 @@ public partial class JellyfinController : ControllerBase
+ 
+         var (result, statusCode) = await _proxyService.GetJsonAsync(endpoint, null, Request.Headers);
+ 
++        // Deezer: similar songs of a library song (apps' "Track radio") are its radio too
++        if (!endpoint.StartsWith("Artists/", StringComparison.OrdinalIgnoreCase))
++        {
++            try
++            {
++                var deezerRadioSimilar = await TryDeezerRadioMixForLocalAsync(itemId, limit, result, songsOnly: true);
++                if (deezerRadioSimilar != null)
++                {
++                    return deezerRadioSimilar;
++                }
++            }
++            catch (Exception ex) when (ex is not OperationCanceledException)
++            {
++                _logger.LogWarning(ex, "Deezer radio failed for similar songs of {ItemId}; using the library's", itemId);
++            }
++        }
++
+         return HandleProxyResponse(result, statusCode);
+     }
+ 
+@@ -1187,6 +1211,13 @@ public partial class JellyfinController : ControllerBase
                      });
                  }
  
@@ -227,7 +282,7 @@ index e1f3840..9f54a76 100644
                  // Get artist's albums to build a mix
                  var mixSongs = new List<Song>();
  
-@@ -1254,6 +1261,23 @@ public partial class JellyfinController : ControllerBase
+@@ -1254,6 +1285,23 @@ public partial class JellyfinController : ControllerBase
  
          var (result, statusCode) = await _proxyService.GetJsonAsync(endpoint, null, Request.Headers);
  
@@ -236,7 +291,7 @@ index e1f3840..9f54a76 100644
 +        {
 +            try
 +            {
-+                var deezerRadioMix = await TryDeezerRadioMixForLocalAsync(itemId, limit, result);
++                var deezerRadioMix = await TryDeezerRadioMixForLocalAsync(itemId, limit, result, songsOnly: false);
 +                if (deezerRadioMix != null)
 +                {
 +                    return deezerRadioMix;

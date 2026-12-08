@@ -1,5 +1,5 @@
-# Allstarr with deezer-radio.patch: Instant Mix / Track radio adds Deezer's artist radio
-# (similar artists' songs you don't have) instead of only the seed artist's songs. Built
+# Allstarr with deezer-radio.patch: Instant Mix and similar songs (apps' Track radio,
+# Artist radio) are Deezer's artist radio, songs you don't have by similar artists. Built
 # by docker compose (bootstrap.sh) from Allstarr's source at ALLSTARR_VERSION. To drop
 # the patch, use the published image in docker-compose.yml instead (see README, Allstarr).
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build

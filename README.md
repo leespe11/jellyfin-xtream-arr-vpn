@@ -562,13 +562,13 @@ the app. **Allstarr** sits between the app and Jellyfin:
    the Music library like any other song. Favouriting a whole album keeps all of it.
    It isn't a Jellyfin favourite yet: once the song shows up without [D], favourite
    that one, and add that one to playlists.
-5. **Mix** (Track radio, Instant Mix) brings in new music, like YouTube Music's radio:
-   - on a [D] song: the song, then Deezer's radio for its artist (the artist and
-     artists their listeners also play);
-   - on anything in your library (song, album, playlist, artist): your library's own
-     mix (AudioMuse: songs that sound alike) with Deezer radio songs woven in, two new
-     ones for each of yours. The radio follows the song's artist, or for an album or
-     playlist, the three artists that come up most in its mix.
+5. **Radio** (Feishin's Track radio and Artist radio, Finamp's Instant Mix) is new
+   music, like YouTube Music's radio: the song, then 25-100 songs from Deezer's radio
+   for its artist (the artist and artists their listeners also play), leaving out what
+   your library's own mix already has. On a song, [D] or yours, it follows the song's
+   first artist; on an album, playlist or artist, the three artists that come up most
+   in your library's mix for it. Where Deezer has nothing (a very small artist), you
+   get your library's own mix (AudioMuse: songs that sound alike).
 
    This is a small addition to Allstarr (`build/allstarr/deezer-radio.patch`), so the
    stack builds its Allstarr image itself: `bootstrap.sh` does it the first time (a
