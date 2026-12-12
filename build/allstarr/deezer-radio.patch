@@ -228,7 +228,7 @@ index 0000000..2e198ba
 +}
 diff --git a/allstarr/Controllers/JellyfinController.LidarrKeep.cs b/allstarr/Controllers/JellyfinController.LidarrKeep.cs
 new file mode 100644
-index 0000000..cc69bb0
+index 0000000..22ada38
 --- /dev/null
 +++ b/allstarr/Controllers/JellyfinController.LidarrKeep.cs
 @@ -0,0 +1,631 @@
@@ -282,9 +282,9 @@ index 0000000..cc69bb0
 +            return null;
 +        }
 +
++        var song = await _metadataService.GetSongAsync(provider, externalId);
 +        if (LidarrConfigured)
 +        {
-+            var song = await _metadataService.GetSongAsync(provider, externalId);
 +            if (song != null)
 +            {
 +                var relativePath = await KeepViaLidarrAsync(song, httpClientFactory, waitingOnLidarr);
@@ -296,7 +296,7 @@ index 0000000..cc69bb0
 +                    }
 +
 +                    await RefreshLibraryFolderAsync(client, LidarrJellyfinPath(relativePath));
-+                    var id = await WaitForLibrarySongAsync(client, relativePath, userId);
++                    var id = await WaitForLibrarySongAsync(client, relativePath, userId, song.Title);
 +                    if (id == null)
 +                    {
 +                        _logger.LogWarning("Keep: Lidarr has {Path} but Jellyfin hasn't picked it up after {Minutes} minutes",
@@ -320,7 +320,7 @@ index 0000000..cc69bb0
 +        }
 +
 +        await RefreshKeptFolderAsync(client);
-+        var keptId = await WaitForLibrarySongAsync(client, keptPath, userId);
++        var keptId = await WaitForLibrarySongAsync(client, keptPath, userId, song?.Title);
 +        if (keptId == null)
 +        {
 +            _logger.LogWarning("Keep: Jellyfin hasn't picked up {Path} after {Minutes} minutes",
@@ -915,10 +915,10 @@ index 3129746..bfcc5f0 100644
              if (string.IsNullOrWhiteSpace(itemId) && !string.IsNullOrWhiteSpace(deviceId))
 diff --git a/allstarr/Controllers/JellyfinController.PlaylistAdd.cs b/allstarr/Controllers/JellyfinController.PlaylistAdd.cs
 new file mode 100644
-index 0000000..74bdaa4
+index 0000000..c211722
 --- /dev/null
 +++ b/allstarr/Controllers/JellyfinController.PlaylistAdd.cs
-@@ -0,0 +1,256 @@
+@@ -0,0 +1,308 @@
 +using System.Net.Http.Headers;
 +using System.Text.Json;
 +using allstarr.Services.Common;
@@ -1041,42 +1041,38 @@ index 0000000..74bdaa4
 +        return file == null ? null : Path.GetRelativePath(keptRoot, file).Replace('\\', '/');
 +    }
 +
-+    // Waits for Jellyfin to list the kept file (its real-time monitoring usually takes
-+    // seconds); after a minute, asks it to scan the Music library once.
-+    private async Task<string?> WaitForLibrarySongAsync(HttpClient client, string relativePath, string? userId)
++    // Waits for Jellyfin to list the file (path ending in relativePath); after a minute,
++    // asks it to scan the Music library once. It looks among the songs Jellyfin added
++    // last and, given the song's title, among those it finds for it: Jellyfin dates a
++    // song by its file, and a Lidarr download often keeps the uploader's old date, so it
++    // isn't among the newest in a big library.
++    private async Task<string?> WaitForLibrarySongAsync(HttpClient client, string relativePath, string? userId, string? title = null)
 +    {
 +        var suffix = "/" + relativePath;
++        var scope = "Items?Recursive=true&IncludeItemTypes=Audio&Fields=Path&Limit=200";
++        if (!string.IsNullOrEmpty(_settings.LibraryId))
++        {
++            scope += $"&ParentId={Uri.EscapeDataString(_settings.LibraryId)}";
++        }
++
++        if (!string.IsNullOrEmpty(userId))
++        {
++            scope += $"&userId={Uri.EscapeDataString(userId)}";
++        }
++
++        var queries = new List<string> { scope + "&SortBy=DateCreated&SortOrder=Descending" };
++        queries.AddRange(LibrarySearchTerms(title).Select(term => scope + $"&SearchTerm={Uri.EscapeDataString(term)}"));
++
 +        var started = DateTime.UtcNow;
 +        var scanned = false;
 +        while (DateTime.UtcNow - started < PlaylistAddWait)
 +        {
-+            var query = "Items?Recursive=true&IncludeItemTypes=Audio&SortBy=DateCreated&SortOrder=Descending&Limit=200&Fields=Path";
-+            if (!string.IsNullOrEmpty(_settings.LibraryId))
++            foreach (var query in queries)
 +            {
-+                query += $"&ParentId={Uri.EscapeDataString(_settings.LibraryId)}";
-+            }
-+
-+            if (!string.IsNullOrEmpty(userId))
-+            {
-+                query += $"&userId={Uri.EscapeDataString(userId)}";
-+            }
-+
-+            using (var response = await PlaylistAddSendAsync(client, HttpMethod.Get, query, null))
-+            {
-+                if (response.IsSuccessStatusCode)
++                var id = await FindLibrarySongAsync(client, query, suffix);
++                if (id != null)
 +                {
-+                    using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-+                    if (doc.RootElement.TryGetProperty("Items", out var items) && items.ValueKind == JsonValueKind.Array)
-+                    {
-+                        foreach (var item in items.EnumerateArray())
-+                        {
-+                            var path = item.TryGetProperty("Path", out var p) ? p.GetString()?.Replace('\\', '/') : null;
-+                            if (path != null && path.EndsWith(suffix, StringComparison.Ordinal))
-+                            {
-+                                return item.GetProperty("Id").GetString();
-+                            }
-+                        }
-+                    }
++                    return id;
 +                }
 +            }
 +
@@ -1093,6 +1089,62 @@ index 0000000..74bdaa4
 +        }
 +
 +        return null;
++    }
++
++    private async Task<string?> FindLibrarySongAsync(HttpClient client, string query, string suffix)
++    {
++        using var response = await PlaylistAddSendAsync(client, HttpMethod.Get, query, null);
++        if (!response.IsSuccessStatusCode)
++        {
++            return null;
++        }
++
++        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
++        if (doc.RootElement.TryGetProperty("Items", out var items) && items.ValueKind == JsonValueKind.Array)
++        {
++            foreach (var item in items.EnumerateArray())
++            {
++                var path = item.TryGetProperty("Path", out var p) ? p.GetString()?.Replace('\\', '/') : null;
++                if (path != null && path.EndsWith(suffix, StringComparison.Ordinal))
++                {
++                    return item.GetProperty("Id").GetString();
++                }
++            }
++        }
++
++        return null;
++    }
++
++    // What to search Jellyfin for: the title without "(remix)", "[feat. ...]" or
++    // " - Remastered", and its longest word (in case punctuation differs: ’ and ').
++    private static IEnumerable<string> LibrarySearchTerms(string? title)
++    {
++        if (string.IsNullOrWhiteSpace(title))
++        {
++            yield break;
++        }
++
++        var cut = title.IndexOfAny(['(', '[']);
++        var dash = title.IndexOf(" - ", StringComparison.Ordinal);
++        if (dash > 0 && (cut < 0 || dash < cut))
++        {
++            cut = dash;
++        }
++
++        var main = (cut > 0 ? title[..cut] : title).Trim();
++        if (main.Length > 0)
++        {
++            yield return main;
++        }
++
++        var word = System.Text.RegularExpressions.Regex.Matches(main, @"[\p{L}\p{N}]+")
++            .Select(m => m.Value)
++            .OrderByDescending(w => w.Length)
++            .FirstOrDefault();
++        if (word != null && word.Length >= 3 && !string.Equals(word, main, StringComparison.OrdinalIgnoreCase))
++        {
++            yield return word;
++        }
 +    }
 +
 +    // Asks Jellyfin to look at the kept folder only (new artist and album folders included),
