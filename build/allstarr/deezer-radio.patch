@@ -226,6 +226,107 @@ index 0000000..2e198ba
 +        return sb.ToString();
 +    }
 +}
+diff --git a/allstarr/Controllers/JellyfinController.ItemsByIds.cs b/allstarr/Controllers/JellyfinController.ItemsByIds.cs
+new file mode 100644
+index 0000000..fef4fc8
+--- /dev/null
++++ b/allstarr/Controllers/JellyfinController.ItemsByIds.cs
+@@ -0,0 +1,95 @@
++using System.Text.Json;
++using Microsoft.AspNetCore.Mvc;
++
++namespace allstarr.Controllers;
++
++/// <summary>
++/// Items?ids=... with songs, albums or artists you don't have ([D], ext-...). Jellyfin
++/// can't read those ids and ignores the filter, answering with every item in every
++/// library, which on a big server takes minutes (Finamp asks for each [D] song it shows,
++/// and its playlist list waits behind it). So the [D] ones are answered here, from the
++/// provider, and only the library ones go to Jellyfin.
++/// </summary>
++public partial class JellyfinController
++{
++    private bool TryGetIdsWithExternal(out List<string> ids)
++    {
++        ids = (Request.Query["ids"].ToString() ?? string.Empty)
++            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
++            .ToList();
++        return ids.Any(id => _localLibraryService.ParseExternalId(id).isExternal);
++    }
++
++    private async Task<IActionResult> GetItemsByIdsAsync(List<string> ids, string? userId)
++    {
++        var found = new Dictionary<string, object>(StringComparer.Ordinal);
++        var cancellationToken = HttpContext.RequestAborted;
++
++        foreach (var id in ids.Distinct())
++        {
++            var (isExternal, provider, type, externalId) = _localLibraryService.ParseExternalId(id);
++            if (!isExternal || provider == null || externalId == null)
++            {
++                continue;
++            }
++
++            try
++            {
++                object? item = type switch
++                {
++                    "album" => await _metadataService.GetAlbumAsync(provider, externalId, cancellationToken) is { } album
++                        ? _responseBuilder.ConvertAlbumToJellyfinItem(album) : null,
++                    "artist" => await _metadataService.GetArtistAsync(provider, externalId, cancellationToken) is { } artist
++                        ? _responseBuilder.ConvertArtistToJellyfinItem(artist) : null,
++                    _ => await _metadataService.GetSongAsync(provider, externalId, cancellationToken) is { } song
++                        ? _responseBuilder.ConvertSongToJellyfinItem(song) : null,
++                };
++                if (item != null)
++                {
++                    found[id] = item;
++                }
++            }
++            catch (Exception ex) when (ex is not OperationCanceledException)
++            {
++                _logger.LogWarning(ex, "Items by id: could not get {Id}", id);
++            }
++        }
++
++        var local = ids.Where(id => !_localLibraryService.ParseExternalId(id).isExternal).Distinct().ToList();
++        if (local.Count > 0)
++        {
++            var query = Request.Query
++                .Where(kv => !kv.Key.Equals("ids", StringComparison.OrdinalIgnoreCase))
++                .Select(kv => $"{Uri.EscapeDataString(kv.Key)}={Uri.EscapeDataString(kv.Value.ToString())}")
++                .Append($"ids={string.Join(',', local)}");
++            var endpoint = (string.IsNullOrWhiteSpace(userId) ? "Items" : $"Users/{userId}/Items") + "?" + string.Join('&', query);
++            var (result, _) = await _proxyService.GetJsonAsync(endpoint, null, Request.Headers);
++            if (result != null && result.RootElement.TryGetProperty("Items", out var items) && items.ValueKind == JsonValueKind.Array)
++            {
++                foreach (var item in items.EnumerateArray())
++                {
++                    if (item.TryGetProperty("Id", out var idElement) && idElement.GetString() is { } localId)
++                    {
++                        found[localId] = JsonSerializer.Deserialize<object>(item.GetRawText())!;
++                    }
++                }
++            }
++        }
++
++        // In the order asked for.
++        var ordered = ids.Distinct().Where(found.ContainsKey).Select(id => found[id]).ToList();
++        return new JsonResult(new { Items = ordered, TotalRecordCount = ordered.Count, StartIndex = 0 });
++    }
++
++    // What Jellyfin answers to (un)favouriting: its UserItemDataDto, all of it (Finamp
++    // reads PlayCount and PlaybackPositionTicks as numbers and fails on a missing one).
++    private static object ExternalUserData(string itemId, bool isFavorite) => new
++    {
++        PlaybackPositionTicks = 0L,
++        PlayCount = 0,
++        IsFavorite = isFavorite,
++        Played = false,
++        Key = itemId,
++        ItemId = itemId,
++    };
++}
 diff --git a/allstarr/Controllers/JellyfinController.LidarrKeep.cs b/allstarr/Controllers/JellyfinController.LidarrKeep.cs
 new file mode 100644
 index 0000000..d23d213
@@ -1236,11 +1337,42 @@ index 0000000..9b86aed
 +        return await client.SendAsync(request);
 +    }
 +}
+diff --git a/allstarr/Controllers/JellyfinController.Search.cs b/allstarr/Controllers/JellyfinController.Search.cs
+index 7136cd4..234eec3 100644
+--- a/allstarr/Controllers/JellyfinController.Search.cs
++++ b/allstarr/Controllers/JellyfinController.Search.cs
+@@ -31,6 +31,13 @@ public partial class JellyfinController
+         [FromQuery] bool recursive = true,
+         string? userId = null)
+     {
++        // ids= with [D] items: answered here (Jellyfin would ignore the filter and list
++        // every item it has).
++        if (TryGetIdsWithExternal(out var requestedIds))
++        {
++            return await GetItemsByIdsAsync(requestedIds, userId);
++        }
++
+         var boundSearchTerm = searchTerm;
+         searchTerm = GetEffectiveSearchTerm(searchTerm, Request.QueryString.Value);
+         string? searchCacheKey = null;
 diff --git a/allstarr/Controllers/JellyfinController.cs b/allstarr/Controllers/JellyfinController.cs
-index e1f3840..4f20bba 100644
+index e1f3840..3e2a6fd 100644
 --- a/allstarr/Controllers/JellyfinController.cs
 +++ b/allstarr/Controllers/JellyfinController.cs
-@@ -918,35 +918,19 @@ public partial class JellyfinController : ControllerBase
+@@ -900,11 +900,7 @@ public partial class JellyfinController : ControllerBase
+             });
+ 
+             // Return a minimal UserItemDataDto response
+-            return Ok(new
+-            {
+-                IsFavorite = true,
+-                ItemId = itemId
+-            });
++            return Ok(ExternalUserData(itemId, isFavorite: true));
+         }
+ 
+         // Check if this is an external song/album
+@@ -918,43 +914,23 @@ public partial class JellyfinController : ControllerBase
              {
                  _logger.LogInformation("Favoriting external album {ItemId}, downloading all tracks to kept folder", itemId);
  
@@ -1284,7 +1416,29 @@ index e1f3840..4f20bba 100644
              }
  
              // Return a minimal UserItemDataDto response
-@@ -1113,6 +1097,13 @@ public partial class JellyfinController : ControllerBase
+-            return Ok(new
+-            {
+-                IsFavorite = true,
+-                ItemId = itemId
+-            });
++            return Ok(ExternalUserData(itemId, isFavorite: true));
+         }
+ 
+         // For local Jellyfin items, proxy the request through
+@@ -1008,11 +984,7 @@ public partial class JellyfinController : ControllerBase
+                 }
+             });
+ 
+-            return Ok(new
+-            {
+-                IsFavorite = false,
+-                ItemId = itemId
+-            });
++            return Ok(ExternalUserData(itemId, isFavorite: false));
+         }
+ 
+         // Proxy to Jellyfin to unfavorite
+@@ -1113,6 +1085,13 @@ public partial class JellyfinController : ControllerBase
                      });
                  }
  
@@ -1298,7 +1452,7 @@ index e1f3840..4f20bba 100644
                  // Search for similar songs using artist and genre
                  var searchQuery = $"{song.Artist}";
                  var searchResult = await _metadataService.SearchSongsAsync(searchQuery, limit);
-@@ -1155,6 +1146,23 @@ public partial class JellyfinController : ControllerBase
+@@ -1155,6 +1134,23 @@ public partial class JellyfinController : ControllerBase
  
          var (result, statusCode) = await _proxyService.GetJsonAsync(endpoint, null, Request.Headers);
  
@@ -1322,7 +1476,7 @@ index e1f3840..4f20bba 100644
          return HandleProxyResponse(result, statusCode);
      }
  
-@@ -1187,6 +1195,13 @@ public partial class JellyfinController : ControllerBase
+@@ -1187,6 +1183,13 @@ public partial class JellyfinController : ControllerBase
                      });
                  }
  
@@ -1336,7 +1490,7 @@ index e1f3840..4f20bba 100644
                  // Get artist's albums to build a mix
                  var mixSongs = new List<Song>();
  
-@@ -1254,6 +1269,23 @@ public partial class JellyfinController : ControllerBase
+@@ -1254,6 +1257,23 @@ public partial class JellyfinController : ControllerBase
  
          var (result, statusCode) = await _proxyService.GetJsonAsync(endpoint, null, Request.Headers);
  
