@@ -53,6 +53,10 @@ media_dirs() {
   YOUTUBE_PATH=/data${YOUTUBE_DIR#"$DATA_ROOT"}
 }
 
+# The music part of the stack is on: "music" is in COMPOSE_PROFILES in .env (Docker
+# Compose reads that line itself and starts the music services only then).
+music_on() { [[ ",$(env_val COMPOSE_PROFILES | tr -d ' ')," == *,music,* ]]; }
+
 # Letters and digits only, so the result is safe in URLs, XML, YAML and in Dispatcharr's
 # XC password rules.
 random_string() {  # [length]

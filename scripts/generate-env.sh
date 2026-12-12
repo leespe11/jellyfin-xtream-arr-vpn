@@ -117,6 +117,24 @@ existing_key() {
 host_tz=$(timedatectl show -p Timezone --value 2>/dev/null || cat /etc/timezone 2>/dev/null || true)
 ask_once TZ "Timezone" "${host_tz:-America/Toronto}"
 default SERVER_NAME jellyfin
+# Music on or off, as COMPOSE_PROFILES (music or empty), which Docker Compose reads itself.
+if ! has COMPOSE_PROFILES; then
+  cat <<'EOF'
+
+Music: Lidarr, Soulseek, Allstarr (search and play any song in Finamp or Feishin),
+playlist imports from YouTube Music and Spotify, a weekly Discover Weekly and MeTube.
+Without it you still get movies, series and Live TV.
+EOF
+  if [ -t 0 ]; then
+    while true; do
+      read -rp "Music? [Y/n]: "
+      v=$(check yesno "${REPLY:-yes}") && break
+    done
+  else
+    v=yes
+  fi
+  [ "$v" = yes ] && set_val COMPOSE_PROFILES music || set_val COMPOSE_PROFILES ""
+fi
 # The media belongs to your own login, not root: the user who ran sudo, else whoever
 # owns the stack folder, else the first regular user (UID 1000 and up), else 1000.
 owner=
@@ -224,12 +242,19 @@ subfolder() {  # name prompt default
 }
 subfolder MOVIES_DIR "Movies" Movies
 subfolder SERIES_DIR "Series" Series
-subfolder MUSIC_DIR "Music" Music
 subfolder TORRENTS_DIR "Downloads (torrents)" torrents
-subfolder YOUTUBE_DIR "YouTube downloads" youtube
-subfolder PLAYLISTS_DIR "Drop folder for YouTube Music playlist CSVs" playlists
-for d in "$(env_val MOVIES_DIR)" "$(env_val SERIES_DIR)" "$(env_val MUSIC_DIR)" \
-         "$(env_val TORRENTS_DIR)/incomplete" "$(env_val YOUTUBE_DIR)" "$(env_val PLAYLISTS_DIR)"; do
+# Without music these aren't asked: they get their usual names (Jellyfin still mounts
+# the first two; bootstrap.sh makes them, empty).
+if music_on; then
+  subfolder MUSIC_DIR "Music (Lidarr's albums)" Music
+  subfolder YOUTUBE_DIR "Songs saved one by one (Allstarr, playlist imports, Discover Weekly)" youtube
+  subfolder PLAYLISTS_DIR "Drop folder for playlist CSVs to import" playlists
+else
+  once MUSIC_DIR "$root/Music"; once YOUTUBE_DIR "$root/youtube"; once PLAYLISTS_DIR "$root/playlists"
+fi
+dirs=("$(env_val MOVIES_DIR)" "$(env_val SERIES_DIR)" "$(env_val TORRENTS_DIR)/incomplete")
+! music_on || dirs+=("$(env_val MUSIC_DIR)" "$(env_val YOUTUBE_DIR)" "$(env_val PLAYLISTS_DIR)")
+for d in "${dirs[@]}"; do
   [ -d "$d" ] || { mkdir -p "$d" && echo "  created $d"; }
 done
 explain JELLYFIN_BULK_DIR <<'EOF'
@@ -255,6 +280,40 @@ default DISPATCHARR_ADMIN_USER "$(env_val ADMIN_USER)"
 default DISPATCHARR_ADMIN_PASSWORD "$(env_val ADMIN_PASSWORD)"
 default QBIT_USERNAME "$(env_val ADMIN_USER)"
 default QBIT_PASSWORD "$(env_val ADMIN_PASSWORD)"
+
+# ---- Music accounts (each optional: Enter skips it; asked once) ----------------------------
+if music_on; then
+  explain DEEZER_ARL <<'EOF'
+Deezer, for Allstarr (songs you don't have, in Finamp and Feishin) and playlist imports:
+your deezer.com login's "arl" cookie. In a browser signed in to deezer.com: F12 ->
+Application -> Cookies -> https://www.deezer.com -> arl (about 190 characters, good for
+months). A paid account gets MP3 320, a free one 128. Enter skips it (Allstarr then
+uses SquidWTF, free but often down, and imports come from YouTube).
+EOF
+  ask_once DEEZER_ARL "Deezer arl (Enter to skip)" "" secret
+  explain SOULSEEK_USER <<'EOF'
+Soulseek, for Lidarr: people sharing their music, often in 320, song by song. There's
+no sign-up page: make up a username and password and the first login creates the
+account (keep the password; it can't be reset). Enter skips it (slskd isn't started).
+EOF
+  ask_once SOULSEEK_USER "Soulseek username (Enter to skip)" ""
+  if [ -n "$(env_val SOULSEEK_USER)" ]; then
+    ask SOULSEEK_PASSWORD "Soulseek password" secret
+  else
+    once SOULSEEK_PASSWORD ""
+  fi
+  explain LISTENBRAINZ_USER <<'EOF'
+ListenBrainz (listenbrainz.org, free): Jellyfin sends it what you play, and from that
+you get a Discover Weekly playlist every Tuesday. The token is on its Settings page.
+Enter skips it.
+EOF
+  ask_once LISTENBRAINZ_USER "ListenBrainz username (Enter to skip)" ""
+  if [ -n "$(env_val LISTENBRAINZ_USER)" ]; then
+    ask LISTENBRAINZ_TOKEN "ListenBrainz token" secret
+  else
+    once LISTENBRAINZ_TOKEN ""
+  fi
+fi
 
 # ---- Keys the apps use with each other -----------------------------------------------------
 for name in SONARR_API_KEY RADARR_API_KEY LIDARR_API_KEY PROWLARR_API_KEY BAZARR_API_KEY SEERR_API_KEY QBIT_API_KEY \

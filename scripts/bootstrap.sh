@@ -12,6 +12,8 @@
 #   Allstarr       its Jellyfin link and who may open its settings page
 #   Bazarr         settings, Sonarr/Radarr/Jellyfin links, English profile
 #   Seerr          admin (your Jellyfin admin), libraries, Radarr/Sonarr, 6 am full scan
+#   Without music (COMPOSE_PROFILES in .env), Lidarr, ListenBrainz, Explo, Allstarr,
+#   the Music library and their folders are skipped.
 #   cron           the nightly job, artwork shrinking, after-boot and the two watchdogs
 # Safe to run again: settings files are only created when missing (an app's own file is
 # never overwritten), API steps skip what's already there, and existing logins are left
@@ -65,6 +67,14 @@ for v in PUID PGID DATA_ROOT MOVIES_DIR SERIES_DIR MUSIC_DIR TORRENTS_DIR YOUTUB
 done
 [ ${#missing[@]} -eq 0 ] || { echo "empty in .env: ${missing[*]} (fill them in; generate-env.sh fills in logins, keys and folders)"; exit 1; }
 
+# Music on or off (COMPOSE_PROFILES in .env). An .env from before the switch existed
+# gets music on, as it had.
+if ! grep -q '^COMPOSE_PROFILES=' .env; then
+  [ -z "$(tail -c1 .env)" ] || echo >> .env
+  printf 'COMPOSE_PROFILES=music\n' >> .env && say "COMPOSE_PROFILES=music added to .env (music stays on; empty it to turn music off)"
+fi
+if music_on; then MUSIC=true; else MUSIC=false; say "music is off (COMPOSE_PROFILES in .env): its apps and steps are skipped"; fi
+
 ADMIN_USER=$(env_val ADMIN_USER); ADMIN_PASSWORD=$(env_val ADMIN_PASSWORD)
 D_USER=$(env_val DISPATCHARR_ADMIN_USER); D_PASS=$(env_val DISPATCHARR_ADMIN_PASSWORD)
 PUID=$(env_val PUID); PGID=$(env_val PGID)
@@ -117,15 +127,15 @@ say "ok"
 step "Folders"
 # The media and download folders (and qBittorrent's incomplete folder). Only these
 # folders are chowned, never what's already in them.
-mkdir -p "$MOVIES_DIR" "$SERIES_DIR" "$MUSIC_DIR" "$TORRENTS_DIR/incomplete" "$TORRENTS_DIR/lidarr-youtube" \
-  "$TORRENTS_DIR/slskd/.incomplete" \
-  "$YOUTUBE_DIR" "$YOUTUBE_DIR/Discover Weekly" "$YOUTUBE_DIR/Allstarr" "$PLAYLISTS_DIR"
-chown "$PUID:$PGID" "$MOVIES_DIR" "$SERIES_DIR" "$MUSIC_DIR" "$TORRENTS_DIR" "$TORRENTS_DIR/incomplete" \
-  "$TORRENTS_DIR/lidarr-youtube" "$TORRENTS_DIR/slskd" "$TORRENTS_DIR/slskd/.incomplete" \
-  "$YOUTUBE_DIR" "$YOUTUBE_DIR/Discover Weekly" "$YOUTUBE_DIR/Allstarr" "$PLAYLISTS_DIR"
-say "movies $MOVIES_DIR, series $SERIES_DIR, music $MUSIC_DIR, downloads $TORRENTS_DIR (as $MOVIES_PATH, $SERIES_PATH, $MUSIC_PATH, $TORRENTS_PATH in the apps)"
-say "YouTube downloads $YOUTUBE_DIR, playlist CSV drop folder $PLAYLISTS_DIR"
-mkdir -p config/{sonarr,radarr,lidarr,metube,playlist-import,prowlarr,bazarr/config,qbittorrent/qBittorrent,seerr,dispatcharr} \
+# Jellyfin mounts the two music folders either way, so they're made (empty) without
+# music too; otherwise Docker would make them, owned by root.
+dirs=("$MOVIES_DIR" "$SERIES_DIR" "$TORRENTS_DIR" "$TORRENTS_DIR/incomplete" "$MUSIC_DIR" "$YOUTUBE_DIR")
+$MUSIC && dirs+=("$TORRENTS_DIR/lidarr-youtube" "$TORRENTS_DIR/slskd" "$TORRENTS_DIR/slskd/.incomplete" \
+  "$YOUTUBE_DIR/Discover Weekly" "$YOUTUBE_DIR/Allstarr" "$PLAYLISTS_DIR")
+mkdir -p "${dirs[@]}" && chown "$PUID:$PGID" "${dirs[@]}"
+say "movies $MOVIES_DIR, series $SERIES_DIR, downloads $TORRENTS_DIR (as $MOVIES_PATH, $SERIES_PATH, $TORRENTS_PATH in the apps)"
+! $MUSIC || say "music $MUSIC_DIR (as $MUSIC_PATH), songs saved one by one $YOUTUBE_DIR, playlist CSV drop folder $PLAYLISTS_DIR"
+mkdir -p config/{sonarr,radarr,prowlarr,bazarr/config,qbittorrent/qBittorrent,seerr,dispatcharr} \
          config/jellyfin-cache config/jellyfin/{config,plugins/configurations} \
          "$JELLYFIN_BULK"/{metadata,xtream-library/Movies,xtream-library/Series}
 say "ok"
@@ -144,6 +154,8 @@ seed() {  # template destination format [owner]
 }
 seed $T/sonarr/config.xml   config/sonarr/config.xml   xml "$PUID:$PGID"
 seed $T/radarr/config.xml   config/radarr/config.xml   xml "$PUID:$PGID"
+if $MUSIC; then
+mkdir -p config/{lidarr,metube,playlist-import}
 seed $T/lidarr/config.xml   config/lidarr/config.xml   xml "$PUID:$PGID"
 chown "$PUID:$PGID" config/metube config/playlist-import
 mkdir -p config/explo/config config/allstarr/{cache,downloads/kept,valkey}
@@ -165,6 +177,7 @@ mkdir -p config/slskd && chown "$PUID:$PGID" config/slskd
 [ -e config/slskd/slskd.yml ] || SLSKD_API_KEY=$(random_string 40)
 seed $T/slskd/slskd.yml       config/slskd/slskd.yml     yaml "$PUID:$PGID"
 SLSKD_API_KEY=$(sed -n "s/^ *key: '\(.*\)'$/\1/p" config/slskd/slskd.yml | head -1)
+fi
 SOULSEEK_USER=$(env_val SOULSEEK_USER)
 seed $T/prowlarr/config.xml config/prowlarr/config.xml xml "$PUID:$PGID"
 
@@ -314,7 +327,7 @@ else
       else
         problem "could not install Jellyfin plugin $name"
       fi
-    done < <(jq -r '.[] | [.name, .guid] | @tsv' $T/jellyfin/plugins.json)
+    done < <(jq -r --argjson music "$MUSIC" '.[] | select($music or .name != "ListenBrainz") | [.name, .guid] | @tsv' $T/jellyfin/plugins.json)
     if [ $added -gt 0 ]; then
       say "restarting Jellyfin to load the new plugins"
       docker compose restart jellyfin >/dev/null
@@ -343,9 +356,9 @@ if $JELLYFIN_OK; then
     else
       problem "could not create Jellyfin library $name"
     fi
-  done < <(render $T/jellyfin/libraries.json json | jq -c '.[]')
+  done < <(render $T/jellyfin/libraries.json json | jq -c --argjson music "$MUSIC" '.[] | select($music or .Name != "Music")')
   # A Music library made before the YouTube folder existed gets it added.
-  if jf GET /Library/VirtualFolders | jq -e '.[] | select(.Name == "Music")
+  if $MUSIC && jf GET /Library/VirtualFolders | jq -e '.[] | select(.Name == "Music")
        | (.Locations | index("/media/youtube")) == null' >/dev/null; then
     jf POST /Library/VirtualFolders/Paths '{"Name":"Music","PathInfo":{"Path":"/media/youtube"}}' >/dev/null \
       && say "added /media/youtube to the Music library" || problem "could not add /media/youtube to Jellyfin's Music library"
@@ -489,7 +502,9 @@ step "Lidarr"
 # second source through the Tubifarry plugin: torrents stay first (higher qualities win,
 # and the YouTube indexer has the lowest priority), YouTube fills in what torrents don't
 # have. Jellyfin picks new albums up through the Music library's real-time monitoring.
-if ! wait_for http://localhost:8686/ping 300; then
+if ! $MUSIC; then
+  say "skipped, music is off"
+elif ! wait_for http://localhost:8686/ping 300; then
   problem "lidarr didn't start"
 elif arr_login lidarr; then
   if S=$(render $T/lidarr/settings.json json); then
@@ -650,7 +665,9 @@ file_set() {
       END { if (!done) print k "=" v }' "$1" > "$1.new" \
     && cat "$1.new" > "$1" && rm -f "$1.new" && FILE_CHANGED=true
 }
-if ! $JELLYFIN_OK; then
+if ! $MUSIC; then
+  say "skipped, music is off"
+elif ! $JELLYFIN_OK; then
   problem "listenbrainz, explo: skipped, Jellyfin isn't set up"
 elif [ ! -f "$EXPLO_ENV" ]; then
   problem "explo: $EXPLO_ENV is missing"
@@ -756,7 +773,9 @@ step "Allstarr"
 # makes for it, the admin whose library it searches, and LAN_SUBNETS (who may open its
 # settings page), every run, like Explo's.
 ALLSTARR_ENV=config/allstarr/.env
-if ! $JELLYFIN_OK; then
+if ! $MUSIC; then
+  say "skipped, music is off"
+elif ! $JELLYFIN_OK; then
   problem "allstarr: skipped, Jellyfin isn't set up"
 elif [ ! -f "$ALLSTARR_ENV" ]; then
   problem "allstarr: $ALLSTARR_ENV is missing"
@@ -809,8 +828,9 @@ step "Prowlarr"
 if wait_for http://localhost:9696/ping 300; then
   arr_login prowlarr
   apps=$(render $T/prowlarr/applications.json json) || problem "prowlarr: template"
-  while IFS= read -r a; do arr_add prowlarr applications "$a"; done < <(jq -c '.[]' <<<"${apps:-[]}")
-  say "add your indexer by hand (Indexers -> Add); it syncs to Sonarr, Radarr and Lidarr"
+  while IFS= read -r a; do arr_add prowlarr applications "$a"; done \
+    < <(jq -c --argjson music "$MUSIC" '.[] | select($music or .name != "Lidarr")' <<<"${apps:-[]}")
+  say "add your indexer by hand (Indexers -> Add); it syncs to Sonarr, Radarr$($MUSIC && echo " and Lidarr")"
 else
   problem "prowlarr didn't start"
 fi
@@ -930,14 +950,17 @@ Left to do by hand, in this order:
   7. Seerr (http://$HOST:5055, login $JF_USER):
      Settings -> Jellyfin -> Start Scan, so it knows what you already have.
   8. Tailscale: open the login link from \`docker logs tailscale\`.
-  9. Music: drop YouTube Music playlist CSVs from Google Takeout in $PLAYLISTS_DIR
-     (each becomes a Jellyfin playlist); paste single songs or albums in MeTube
-     (http://$HOST:8081, pick Audio); add artists in Lidarr (http://$HOST:8686).
- 10. Discover Weekly: put your ListenBrainz account in .env (LISTENBRAINZ_USER and
-     LISTENBRAINZ_TOKEN, from listenbrainz.org -> Settings) and run this again. After
-     a week of plays, Explo (http://$HOST:7288) makes the playlist every Tuesday.
- 11. Any song: in Finamp or Feishin, use http://$HOST:5274 as the server instead of
-     :8096 (same login). Search then finds songs you don't have too: play one to hear
-     it, favourite it to keep it. Its settings: http://$HOST:5275 (login $JF_USER).
 EOF
+if $MUSIC; then
+  cat <<EOF
+  9. Music: in Finamp or Feishin, use http://$HOST:5274 as the server instead of
+     :8096 (same login). Search then finds songs you don't have too: play one to hear
+     it, favourite it or add it to a playlist to keep it. Its settings:
+     http://$HOST:5275 (login $JF_USER). Importing playlists: README, Music.
+EOF
+  [ -n "$(env_val LISTENBRAINZ_USER)" ] || cat <<EOF
+ 10. Optional, Discover Weekly: put your ListenBrainz account in .env (LISTENBRAINZ_USER
+     and LISTENBRAINZ_TOKEN, from listenbrainz.org -> Settings) and run this again.
+EOF
+fi
 [ ${#PROBLEMS[@]} -eq 0 ]

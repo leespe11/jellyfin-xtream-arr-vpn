@@ -2,7 +2,8 @@
 
 A home media server in one Docker Compose stack: **Jellyfin** with Live TV and your IPTV
 provider's movies and series, **Seerr** for requests, **Sonarr / Radarr / Prowlarr / Bazarr**
-and **qBittorrent** for downloads, **Lidarr** and **MeTube** (yt-dlp) for music, all behind
+and **qBittorrent** for downloads, and optionally music (**Lidarr**, **Allstarr** for any
+song in Finamp or Feishin, playlist imports, a weekly Discover Weekly), all behind
 a **VPN** (gluetun). Two scripts set up a new
 machine and link every app together; cron jobs keep it healthy and up to date.
 
@@ -29,7 +30,7 @@ machine and link every app together; cron jobs keep it healthy and up to date.
 ## Features
 
 **Set up in two commands.** `scripts/generate-env.sh` asks for the few things only you
-know (VPN, folders, admin login) and generates every key and password the apps use with
+know (VPN, folders, admin login, and whether you want music) and generates every key and password the apps use with
 each other. `scripts/bootstrap.sh` then sets up and links everything: Jellyfin (admin,
 Live TV, libraries, plugins and their settings), Dispatcharr's logins, qBittorrent,
 Sonarr, Radarr, Lidarr, Prowlarr, Bazarr and Seerr. What's left by hand is your own accounts: the
@@ -89,7 +90,7 @@ otherwise grows past 100 GB.
 | slskd | 5030 | admin | yes | Soulseek, for Lidarr; only with a Soulseek login in `.env` |
 | bgutil | (internal) | | | YouTube tokens for Lidarr's YouTube source |
 | MeTube | 8081 | | no, on purpose (see [Music](#music)) | YouTube / YouTube Music downloads (yt-dlp) |
-| playlist-import | | | no, on purpose | YouTube Music playlists from Google Takeout -> Jellyfin playlists |
+| playlist-import | | | no, on purpose | Playlist CSVs (YouTube Music from Takeout, Spotify from Exportify) -> Jellyfin playlists |
 | Explo | 7288 | admin | | Weekly new-music playlist ([Discover Weekly](#discover-weekly-listenbrainz-and-explo)) |
 | Allstarr | 5274, settings 5275 | Jellyfin login | no | Search any song in Finamp / Feishin ([Any song](#any-song-from-finamp-or-feishin-allstarr)) |
 | Prowlarr | 9696 | admin | | Indexers for Sonarr, Radarr and Lidarr |
@@ -103,6 +104,12 @@ otherwise grows past 100 GB.
 "admin" is `ADMIN_USER` / `ADMIN_PASSWORD` in `.env`; the Jellyfin admin
 (`JELLYFIN_ADMIN_*`), Dispatcharr admin (`DISPATCHARR_ADMIN_*`) and qBittorrent
 (`QBIT_*`) logins are the same unless you change them.
+
+**Music is optional.** Lidarr, slskd, bgutil, MeTube, playlist-import, Explo and
+Allstarr only run with `COMPOSE_PROFILES=music` in `.env` (`generate-env.sh` asks;
+Docker Compose reads that line itself). Without it you get movies, series and Live TV,
+and `bootstrap.sh` skips the music steps. To turn music off later, empty that line, then
+`docker compose --profile music stop`; their files and settings stay.
 
 **Where things live:**
 
@@ -121,8 +128,8 @@ jellyfin-xtream-arr-vpn/      the stack folder (this repo)
 ├── Series/                   SERIES_DIR
 ├── Music/                    MUSIC_DIR
 ├── torrents/                 TORRENTS_DIR
-├── youtube/                  YOUTUBE_DIR: songs from MeTube and playlist-import
-├── playlists/                PLAYLISTS_DIR: drop YouTube Music playlist CSVs here
+├── youtube/                  YOUTUBE_DIR: songs saved one by one (Allstarr, playlist-import, Explo, MeTube)
+├── playlists/                PLAYLISTS_DIR: drop playlist CSVs here
 └── jellyfin/                 JELLYFIN_BULK_DIR, if you set one: artwork (metadata/) and STRM files (xtream-library/)
 ```
 
@@ -187,10 +194,12 @@ It asks only for what's still empty, so you can run it again any time:
 | WireGuard private key, address, preshared key | From the provider's WireGuard config for this machine; only the ones your provider uses |
 | Server regions / countries | Empty = any server |
 | Forwarded port | Only for providers that forward one (see [Requirements](#requirements)) |
+| Music? | Yes (default) runs the music apps; no leaves them out (`COMPOSE_PROFILES` in `.env`) |
 | Media folder | Default `/mnt/storage`, on your big drive |
 | Movies, series and downloads folder names | Folders inside the media folder (defaults `Movies`, `Series`, `torrents`), so downloads are hard-linked, not copied; created if missing |
 | Jellyfin artwork and STRM folder | Tens of GB. Enter keeps them in `./config/jellyfin`; give a folder on the big drive if the system drive is small |
 | Admin username and password | One login for every web page |
+| With music: Deezer `arl`, Soulseek login, ListenBrainz account | Each optional (Enter skips it); see [Music](#music) for what each gives and where to find it |
 
 Every other key and password is generated. `.env` is written in a fixed order with an
 explanation above each setting; in `nano`, change the [settings](#settings) you want.
@@ -436,36 +445,53 @@ Four ways in, all ending up in Jellyfin's **Music** library:
 | | For | Saves to |
 |---|---|---|
 | **Allstarr** (`:5274`) | Any song, searched and played right in Finamp or Feishin; ♥ or a playlist keeps it (through Lidarr) | `MUSIC_DIR`, or `YOUTUBE_DIR/Allstarr` when Lidarr can't |
-| **playlist-import** | Your YouTube Music playlists, from Google Takeout | `YOUTUBE_DIR` |
-| **MeTube** (`:8081`) | A song, album or playlist you paste a link to | `YOUTUBE_DIR` |
+| **playlist-import** | Your YouTube Music (Google Takeout) and Spotify (Exportify) playlists | `YOUTUBE_DIR/Allstarr` from Deezer, else `YOUTUBE_DIR` from YouTube Music |
+| **MeTube** (`:8081`) | A YouTube link: what Deezer doesn't have (YouTube-only remixes, live versions, covers) | `YOUTUBE_DIR` |
 | **Lidarr** (`:8686`) | Whole artists' albums, kept up to date: Soulseek and torrents first, YouTube as a fallback | `MUSIC_DIR` |
 
-### Your YouTube Music playlists
+### Importing your playlists (YouTube Music, Spotify)
 
-1. In [Google Takeout](https://takeout.google.com), pick only **YouTube and YouTube
-   Music**, and under its options only **playlists**. Each playlist comes as
-   `Takeout/YouTube and YouTube Music/playlists/<name>-videos.csv`.
-2. Copy the CSVs of the playlists you want into `PLAYLISTS_DIR` on the server, e.g.
-   from your PC: `scp "POG LAKE-videos.csv" you@server:/mnt/storage/playlists/`
-   (`playlists.csv` there is just the list of playlists; it's ignored).
-3. Within 10 minutes `playlist-import` starts downloading the songs (a few seconds
-   each, so a 400-song playlist takes about an hour) into `YOUTUBE_DIR` as
-   `Artist/Album/Title [video id].m4a`, with tags and a square cover, and makes a
-   Jellyfin playlist with the playlist's name, owned by the Jellyfin admin
+1. Export the playlists as CSV files:
+   - **YouTube Music:** in [Google Takeout](https://takeout.google.com), pick only
+     **YouTube and YouTube Music**, and under its options only **playlists**. Each
+     playlist comes as `Takeout/YouTube and YouTube Music/playlists/<name>-videos.csv`
+     (`playlists.csv` there is just the list of playlists; it's ignored).
+   - **Spotify:** [Exportify](https://exportify.app), signed in with the Spotify
+     account: **Export** next to each playlist (or **Export All**). Its files carry
+     each song's ISRC, so Deezer finds the exact recording.
+   - Anything else with artist and title columns works too (e.g. from TuneMyMusic).
+2. Copy them into `PLAYLISTS_DIR` on the server, e.g. from your PC:
+   `scp "POG LAKE-videos.csv" you@server:/mnt/storage/playlists/`. The Jellyfin
+   playlist gets the file's name (minus `-videos`; Exportify's `_` become spaces).
+3. Within 10 minutes `playlist-import` starts saving the songs one by one (a few
+   seconds each, so a 400-song playlist takes about an hour), the way a song kept from
+   Finamp is, but never through Lidarr, which would fetch each song's whole album:
+   - **From Deezer** (with `DEEZER_ARL` in `.env`): Allstarr keeps it in
+     `YOUTUBE_DIR/Allstarr`, MP3 320 with a paid account. A song is matched by its
+     ISRC (Spotify) or by artist, title and length.
+   - **From YouTube Music** otherwise, or when Deezer doesn't have it: M4A (YouTube's
+     own AAC, ~128 kbps) in `YOUTUBE_DIR` as `Artist/Album/Title [video id].m4a`,
+     with tags and a square cover. A Spotify song is looked up by artist, title and
+     length.
+
+   It makes a Jellyfin playlist with the playlist's name, owned by the Jellyfin admin
    (`JELLYFIN_ADMIN_USER`). Progress: `docker logs -f playlist-import`.
-4. `<name> - import status.txt` appears next to the CSV with the counts and the songs
-   that couldn't be downloaded. A video YouTube no longer plays (labels often pull a
-   release and re-upload it) is taken from another upload of the same song, matched
-   by title and artist; only songs gone from YouTube entirely end up on that list.
+4. `<name> - import status.txt` appears next to the CSV with the counts (from Deezer,
+   from YouTube) and the songs that couldn't be found. A YouTube Music video YouTube
+   no longer plays (labels often pull a release and re-upload it) is taken from
+   another upload of the same song.
 
-Songs are only ever added: to pick up songs you added on YouTube Music later, export
-again and replace the CSV. Delete a CSV to stop following that playlist; its songs and
-Jellyfin playlist stay. Keep the `[video id]` in the file names and leave these files
-out of Lidarr's Manual Import: that's how the importer knows a song is already there.
+Songs are only ever added: to pick up songs you added later, export again and replace
+the CSV. Delete a CSV to stop following that playlist; its songs and Jellyfin playlist
+stay. Which file belongs to which song is in `config/playlist-import/state.json`, and
+YouTube files keep their `[video id]`: leave both as they are, and these files out of
+Lidarr's Manual Import, so nothing is downloaded twice. Songs saved from YouTube before
+`DEEZER_ARL` was set stay as they are.
 
 ### MeTube
 
-Paste a YouTube or YouTube Music link (a song, an album or a whole playlist), pick
+For what Deezer doesn't have (YouTube-only remixes, live versions, covers); anything
+else is easier through Allstarr. Paste a YouTube or YouTube Music link (a song, an album or a whole playlist), pick
 **Audio** and M4A or Opus (YouTube's own audio, not re-encoded). It saves to
 `YOUTUBE_DIR` as `Artist/Album/Track` (plain YouTube videos fall back to the channel
 name and `Singles`), and Jellyfin picks it up from there.
@@ -502,8 +528,8 @@ Artists on another profile keep it: change them in Lidarr's Mass Editor.
 
 **Soulseek.** There's no sign-up page: the first time a name logs in, the account is
 made with that password, and it can't be reset, so pick a name nobody has and keep the
-password. Put them in `.env` as `SOULSEEK_USER` and `SOULSEEK_PASSWORD` and run
-`bootstrap.sh`: it starts `slskd` (only with a login set), makes its settings
+password. `generate-env.sh` asks for them (or put them in `.env` as `SOULSEEK_USER`
+and `SOULSEEK_PASSWORD`); then `bootstrap.sh` it starts `slskd` (only with a login set), makes its settings
 (`config/slskd/slskd.yml`, with a key of its own for Lidarr), and adds Tubifarry's
 Soulseek indexer and download client to Lidarr, Soulseek first in its delay profile.
 Downloads land in `TORRENTS_DIR/slskd` and Lidarr imports them. Soulseek expects you
@@ -539,9 +565,9 @@ YouTube Music's discovery, without keeping everything it suggests:
    songs are deleted first, so it takes ~250 MB however long you use it. To keep a song,
    add its album or artist in Lidarr.
 
-To turn it on, sign up at ListenBrainz, copy your user token from its Settings page,
-put both in `.env` (`LISTENBRAINZ_USER`, `LISTENBRAINZ_TOKEN`) and run `bootstrap.sh`
-again. The first playlist comes after about a week of plays. Explo's page,
+To turn it on, sign up at ListenBrainz and copy your user token from its Settings page;
+`generate-env.sh` asks for both (or put them in `.env` as `LISTENBRAINZ_USER` and
+`LISTENBRAINZ_TOKEN` and run `bootstrap.sh` again). The first playlist comes after about a week of plays. Explo's page,
 `http://<server>:7288` (admin login), runs it now, changes the day, or adds the
 Weekly Jams playlist (songs you already like).
 
@@ -597,8 +623,8 @@ the app. **Allstarr** sits between the app and Jellyfin:
 
 **Its source: your Deezer account.** Sign in at deezer.com in a browser, open the
 developer tools (F12) → **Application** → **Cookies** → `https://www.deezer.com`, copy
-the value of the `arl` cookie (about 190 characters) into `.env` as `DEEZER_ARL`, and
-run `bootstrap.sh`. A paid account gets MP3 320 kbps, a free one 128. The cookie lasts
+the value of the `arl` cookie (about 190 characters): `generate-env.sh` asks for it (or
+put it in `.env` as `DEEZER_ARL` and run `bootstrap.sh`). A paid account gets MP3 320 kbps, a free one 128. The cookie lasts
 months; when searches come back empty again, copy a fresh one. Signing out of Deezer in
 that browser ends it, so close the tab instead. Without `DEEZER_ARL` it uses SquidWTF
 (Tidal through free community servers, no account), which is often down: all its

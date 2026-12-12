@@ -58,6 +58,7 @@ services:
   # it still works, just not with peers that have none either.
   slskd:
     image: slskd/slskd:0.26.2
+    profiles: [music]
     container_name: slskd
     network_mode: service:gluetun
     depends_on:
@@ -118,6 +119,7 @@ services:
 
   lidarr:
     image: lscr.io/linuxserver/lidarr:3.1.6.5079-ls51
+    profiles: [music]
     container_name: lidarr
     environment:
       - PUID=${PUID}
@@ -134,17 +136,20 @@ services:
   # (Tubifarry). Only Lidarr talks to it (http://bgutil:4416); no port is published.
   bgutil:
     image: brainicism/bgutil-ytdlp-pot-provider:2.0.2-node
+    profiles: [music]
     container_name: bgutil
     init: true
     restart: unless-stopped
 
   # yt-dlp with a web page: paste a YouTube / YouTube Music link (song, album, playlist),
   # pick Audio, and it lands in YOUTUBE_DIR, sorted Artist/Album/, which is part of
-  # Jellyfin's Music library. Not behind the VPN on purpose: YouTube asks VPN
+  # Jellyfin's Music library. For what Deezer doesn't have (YouTube-only remixes, live
+  # versions, covers); anything else is easier through Allstarr. Not behind the VPN on purpose: YouTube asks VPN
   # addresses to "sign in to confirm you're not a bot". To use the VPN anyway, add
   # network_mode: "service:gluetun" and move the port to gluetun's list.
   metube:
     image: ghcr.io/alexta69/metube:2026.12.07
+    profiles: [music]
     container_name: metube
     environment:
       - PUID=${PUID}
@@ -163,12 +168,16 @@ services:
       - 8081:8081
     restart: unless-stopped
 
-  # YouTube Music playlists from Google Takeout -> Jellyfin playlists: drop a playlist's
-  # CSV in PLAYLISTS_DIR; its songs are downloaded into YOUTUBE_DIR and a Jellyfin
-  # playlist with its name is made (see scripts/playlist-import.py and README, Music).
+  # Playlist CSVs -> Jellyfin playlists: drop a YouTube Music playlist's CSV from Google
+  # Takeout, or a Spotify one from Exportify, in PLAYLISTS_DIR; its songs are saved one
+  # by one, from Deezer through Allstarr when DEEZER_ARL is set (into YOUTUBE_DIR/Allstarr,
+  # like a song kept from Finamp, but never through Lidarr, which would fetch whole
+  # albums), else from YouTube Music (into YOUTUBE_DIR), and a Jellyfin playlist with its
+  # name is made (see scripts/playlist-import.py and README, Music).
   # Uses MeTube's image for its yt-dlp, FFmpeg and YouTube token helper.
   playlist-import:
     image: ghcr.io/alexta69/metube:2026.12.07
+    profiles: [music]
     container_name: playlist-import
     user: "${PUID}:${PGID}"
     entrypoint: ["python3", "-u", "/playlist-import.py"]
@@ -179,6 +188,8 @@ services:
       - STATE_DIR=/state
       - PLAYLISTS_DIR=/playlists
       - MUSIC_ROOT=/media/youtube
+      - ALLSTARR_URL=http://allstarr:8080
+      - DEEZER=${DEEZER_ARL:+on}
       - JELLYFIN_USER=${JELLYFIN_ADMIN_USER}
       - JELLYFIN_PASSWORD=${JELLYFIN_ADMIN_PASSWORD}
     volumes:
@@ -206,6 +217,7 @@ services:
   # tag is missing; a new tag rebuilds it.
   explo:
     image: explo-patched:1.2.0-1
+    profiles: [music]
     build:
       context: ./build/explo
       args:
@@ -245,7 +257,8 @@ services:
   # Built once, when this tag is missing (a few minutes); a new tag rebuilds it. To go
   # back to the published image: image: ghcr.io/sopat712/allstarr:2.0.5, no build.
   allstarr:
-    image: allstarr-deezer-radio:2.0.5-11
+    image: allstarr-deezer-radio:2.0.5-12
+    profiles: [music]
     build:
       context: ./build/allstarr
       args:
@@ -270,6 +283,7 @@ services:
   # Allstarr's cache (search results, lyrics); nothing else uses it.
   allstarr-valkey:
     image: valkey/valkey:8.1
+    profiles: [music]
     container_name: allstarr-valkey
     command: valkey-server --maxmemory 256mb --maxmemory-policy allkeys-lru --save 60 1
     volumes:

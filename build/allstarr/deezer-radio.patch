@@ -226,6 +226,55 @@ index 0000000..2e198ba
 +        return sb.ToString();
 +    }
 +}
+diff --git a/allstarr/Controllers/JellyfinController.ImportKeep.cs b/allstarr/Controllers/JellyfinController.ImportKeep.cs
+new file mode 100644
+index 0000000..67ff0c9
+--- /dev/null
++++ b/allstarr/Controllers/JellyfinController.ImportKeep.cs
+@@ -0,0 +1,43 @@
++using Microsoft.AspNetCore.Mvc;
++
++namespace allstarr.Controllers;
++
++/// <summary>
++/// For the stack's playlist-import: keeps one song from the provider (Deezer) in the kept
++/// folder, just that song (no Lidarr, which would fetch its whole album), and answers with
++/// its path under the kept folder. Needs a Jellyfin login, checked with Jellyfin.
++/// </summary>
++public partial class JellyfinController
++{
++    [HttpPost("Allstarr/Keep/{songId}")]
++    public async Task<IActionResult> KeepForImport(string songId)
++    {
++        var (_, status) = await _proxyService.GetJsonAsync("Users/Me", null, Request.Headers);
++        if (status != 200)
++        {
++            return Unauthorized(new { error = "Jellyfin login needed" });
++        }
++
++        var (isExternal, provider, externalId) = _localLibraryService.ParseSongId(songId);
++        if (!isExternal || provider == null || externalId == null)
++        {
++            return BadRequest(new { error = "Not a song you don't have (ext-<provider>-song-<id>)" });
++        }
++
++        var path = FindKeptRelativePath(provider, externalId);
++        if (path == null)
++        {
++            await CopyExternalTrackToKeptAsync(songId, provider, externalId);
++            path = FindKeptRelativePath(provider, externalId);
++        }
++
++        if (path == null)
++        {
++            _logger.LogWarning("Import: {SongId} could not be kept", songId);
++            return StatusCode(502, new { error = $"{provider} could not provide it" });
++        }
++
++        _logger.LogInformation("Import: kept {SongId} as Allstarr/{Path}", songId, path);
++        return Ok(new { Path = path });
++    }
++}
 diff --git a/allstarr/Controllers/JellyfinController.ItemsByIds.cs b/allstarr/Controllers/JellyfinController.ItemsByIds.cs
 new file mode 100644
 index 0000000..fef4fc8
