@@ -228,10 +228,10 @@ index 0000000..2e198ba
 +}
 diff --git a/allstarr/Controllers/JellyfinController.LidarrKeep.cs b/allstarr/Controllers/JellyfinController.LidarrKeep.cs
 new file mode 100644
-index 0000000..22ada38
+index 0000000..d23d213
 --- /dev/null
 +++ b/allstarr/Controllers/JellyfinController.LidarrKeep.cs
-@@ -0,0 +1,631 @@
+@@ -0,0 +1,640 @@
 +using System.Collections.Concurrent;
 +using System.Text;
 +using System.Text.Json;
@@ -302,6 +302,10 @@ index 0000000..22ada38
 +                        _logger.LogWarning("Keep: Lidarr has {Path} but Jellyfin hasn't picked it up after {Minutes} minutes",
 +                            relativePath, PlaylistAddWait.TotalMinutes);
 +                    }
++                    else
++                    {
++                        _logger.LogInformation("Keep: {Artist} - {Title} is Lidarr's copy, {Path}", song.Artist, song.Title, relativePath);
++                    }
 +
 +                    return id;
 +                }
@@ -325,6 +329,11 @@ index 0000000..22ada38
 +        {
 +            _logger.LogWarning("Keep: Jellyfin hasn't picked up {Path} after {Minutes} minutes",
 +                keptPath, PlaylistAddWait.TotalMinutes);
++        }
++        else
++        {
++            _logger.LogInformation("Keep: {Artist} - {Title} is {Provider}'s copy, Allstarr/{Path}",
++                song?.Artist, song?.Title, provider, keptPath);
 +        }
 +
 +        return keptId;
@@ -351,7 +360,7 @@ index 0000000..22ada38
 +            using var response = await PlaylistAddSendAsync(client, HttpMethod.Post, url, clientAuth);
 +            if (response.IsSuccessStatusCode)
 +            {
-+                _logger.LogInformation("Favourite: kept {SongId} and made it a favourite", songId);
++                _logger.LogInformation("Favourite: made the kept song a favourite ({SongId})", songId);
 +            }
 +            else
 +            {
@@ -915,7 +924,7 @@ index 3129746..bfcc5f0 100644
              if (string.IsNullOrWhiteSpace(itemId) && !string.IsNullOrWhiteSpace(deviceId))
 diff --git a/allstarr/Controllers/JellyfinController.PlaylistAdd.cs b/allstarr/Controllers/JellyfinController.PlaylistAdd.cs
 new file mode 100644
-index 0000000..c211722
+index 0000000..9b86aed
 --- /dev/null
 +++ b/allstarr/Controllers/JellyfinController.PlaylistAdd.cs
 @@ -0,0 +1,308 @@
@@ -1011,7 +1020,7 @@ index 0000000..c211722
 +                using var response = await PlaylistAddSendAsync(client, HttpMethod.Post, url, clientAuth);
 +                if (response.IsSuccessStatusCode)
 +                {
-+                    _logger.LogInformation("Add to playlist: kept {SongId} and added it to playlist {PlaylistId}", songId, playlistId);
++                    _logger.LogInformation("Add to playlist: added the kept song to playlist {PlaylistId} ({SongId})", playlistId, songId);
 +                }
 +                else
 +                {
