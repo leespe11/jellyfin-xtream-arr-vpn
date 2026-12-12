@@ -85,7 +85,8 @@ otherwise grows past 100 GB.
 | Jellyfin | 8096 | Jellyfin admin | yes | Movies, series, Live TV |
 | Seerr | 5055 | Jellyfin admin | | Requests, discovery |
 | Sonarr / Radarr | 8989 / 7878 | admin | | Series / movie downloads |
-| Lidarr | 8686 | admin | | Music downloads and library (torrents, then YouTube via Tubifarry) |
+| Lidarr | 8686 | admin | | Music downloads and library (Soulseek and torrents, then YouTube via Tubifarry) |
+| slskd | 5030 | admin | yes | Soulseek, for Lidarr; only with a Soulseek login in `.env` |
 | bgutil | (internal) | | | YouTube tokens for Lidarr's YouTube source |
 | MeTube | 8081 | | no, on purpose (see [Music](#music)) | YouTube / YouTube Music downloads (yt-dlp) |
 | playlist-import | | | no, on purpose | YouTube Music playlists from Google Takeout -> Jellyfin playlists |
@@ -265,7 +266,7 @@ All in `.env`; `.env.example` explains each one. The ones you're most likely to 
 | `QUALITIES` | `WEBDL-1080p,WEBRip-1080p,Bluray-1080p,HDTV-1080p` | What it accepts, as one group |
 | `X265_SCORE` | `-100` | Below 0 skips x265/HEVC releases, `0` accepts them |
 | `MUSIC_QUALITY_PROFILE` | `Music` | Lidarr's profile for new artists |
-| `MUSIC_QUALITIES` | MP3/AAC 256-320, then 192-224, then YouTube's AAC-VBR | That profile's tiers, best first; no FLAC. Empty: use the profile as it is in Lidarr (`Any`, `Standard`, `Lossless`) |
+| `MUSIC_QUALITIES` | 320, then V0, 256, V2/224, 192, YouTube's AAC-VBR, 160/128 | That profile's tiers, best first; no FLAC. Empty: use the profile as it is in Lidarr (`Any`, `Standard`, `Lossless`) |
 | `QUALITY_PROFILE_4K` | `Ultra-HD` | A second profile, picked per request; empty = none |
 | `QUALITIES_4K`, `X265_SCORE_4K` | 2160p WEB-DL, WEBRip, Bluray, HDTV; `0` | Same for the 4K profile (most 4K releases are x265) |
 | `LIVETV_SORT_BY` | `name` | `name`, `group` or `dispatcharr` |
@@ -434,10 +435,10 @@ Four ways in, all ending up in Jellyfin's **Music** library:
 
 | | For | Saves to |
 |---|---|---|
-| **Allstarr** (`:5274`) | Any song, searched and played right in Finamp or Feishin; ♥ keeps it | `YOUTUBE_DIR/Allstarr` |
+| **Allstarr** (`:5274`) | Any song, searched and played right in Finamp or Feishin; ♥ or a playlist keeps it (through Lidarr) | `MUSIC_DIR`, or `YOUTUBE_DIR/Allstarr` when Lidarr can't |
 | **playlist-import** | Your YouTube Music playlists, from Google Takeout | `YOUTUBE_DIR` |
 | **MeTube** (`:8081`) | A song, album or playlist you paste a link to | `YOUTUBE_DIR` |
-| **Lidarr** (`:8686`) | Whole artists' albums, kept up to date: torrents first, YouTube as a fallback | `MUSIC_DIR` |
+| **Lidarr** (`:8686`) | Whole artists' albums, kept up to date: Soulseek and torrents first, YouTube as a fallback | `MUSIC_DIR` |
 
 ### Your YouTube Music playlists
 
@@ -473,26 +474,44 @@ name and `Singles`), and Jellyfin picks it up from there.
 
 Lidarr does for music what Sonarr and Radarr do for series and movies: you add artists
 (its search covers all of MusicBrainz), it finds their albums, downloads them and files
-them in `MUSIC_DIR` as `Artist/Album/`, tagged from MusicBrainz. It has two sources:
+them in `MUSIC_DIR` as `Artist/Album/`, tagged from MusicBrainz. Its sources:
 
-1. **Torrents** first: Prowlarr's indexers and qBittorrent (in its own `lidarr`
+1. **Soulseek**, with a Soulseek login in `.env` (below): people sharing their music
+   collections, mostly MP3 320 and FLAC, through `slskd` behind the VPN. Tubifarry's
+   Soulseek indexer is Lidarr's preferred one.
+2. **Torrents**: Prowlarr's indexers and qBittorrent (in its own `lidarr`
    category), usually MP3 320 or FLAC.
-2. **YouTube** when torrents come up empty, through the
+3. **YouTube** when torrents come up empty, through the
    [Tubifarry](https://github.com/TypNull/Tubifarry) plugin (`bootstrap.sh` installs it
    and adds its YouTube indexer and download client). YouTube has nearly everything,
    remixes included, at ~128 kbps AAC.
 
-Torrents stay first because Lidarr picks the best quality it finds, and the YouTube
-indexer has the lowest priority for the rest. Tubifarry's YouTube requests go out from
+Soulseek and torrents stay first because Lidarr picks the best quality it finds, and
+the YouTube indexer has the lowest priority for the rest. Tubifarry's YouTube requests go out from
 your home connection, with tokens from the `bgutil` container so YouTube takes them for
 a browser.
 
 `bootstrap.sh` builds Lidarr's `Music` quality profile from `MUSIC_QUALITIES` in `.env`:
-MP3 or AAC at 256-320 kbps (an album takes ~90 MB), then 192-224, then YouTube's
-AAC-VBR. Lidarr takes the best it finds and keeps it: upgrades are off, as in Sonarr
-and Radarr, so a YouTube download stays until you search the album again in Lidarr. FLAC (~300 MB an album) is left out; put `FLAC/ALAC,` at the front
-of `MUSIC_QUALITIES` to want it. Artists added before keep their profile: change them
-in Lidarr's Mass Editor.
+320 kbps first (MP3 or AAC; an album takes ~90 MB), then MP3 V0, 256, V2/224, 192,
+YouTube's AAC-VBR, and MP3 160/128 as the last resort. Each search takes the highest of
+these it finds, from any source, and keeps it: upgrades are off, as in Sonarr and
+Radarr, so a lower one stays until you search the album again in Lidarr. FLAC (~300 MB
+an album) is left out; put `FLAC/ALAC,` at the front of `MUSIC_QUALITIES` to want it.
+A `.env` that still has the old default (256-320 as one tier) is switched to this one.
+Artists on another profile keep it: change them in Lidarr's Mass Editor.
+
+**Soulseek.** There's no sign-up page: the first time a name logs in, the account is
+made with that password, and it can't be reset, so pick a name nobody has and keep the
+password. Put them in `.env` as `SOULSEEK_USER` and `SOULSEEK_PASSWORD` and run
+`bootstrap.sh`: it starts `slskd` (only with a login set), makes its settings
+(`config/slskd/slskd.yml`, with a key of its own for Lidarr), and adds Tubifarry's
+Soulseek indexer and download client to Lidarr, Soulseek first in its delay profile.
+Downloads land in `TORRENTS_DIR/slskd` and Lidarr imports them. Soulseek expects you
+to share: `slskd` shares `MUSIC_DIR` (read-only, 3 uploads at a time, 2 MB/s at most;
+change it in `slskd.yml`). Its page, `http://<server>:5030` (admin login), shows
+searches and transfers.
+Much of Soulseek is FLAC, which the `Music` profile leaves out: add `FLAC/ALAC,` to
+`MUSIC_QUALITIES` (above) to take it.
 
 ### YouTube and the VPN
 
@@ -548,16 +567,19 @@ the app. **Allstarr** sits between the app and Jellyfin:
    (see below).
 3. **Play** one and it downloads in a second or two and plays. It stays in a cache for
    24 hours, then is deleted.
-4. **Add it to a playlist** to keep it: it downloads to `YOUTUBE_DIR/Allstarr`, shows
-   up in the Music library like any other song, and that copy goes into the playlist,
-   usually within seconds: Allstarr has Jellyfin look at just that folder, and the app
-   gets its answer once the song is in, so it shows when the playlist reloads. If
-   Jellyfin is slow, it carries on in the background (up to 10 minutes, scanning the
-   whole Music library after the first) and shows up after reopening the playlist.
-   Several songs at once
-   work too, mixed with your own. **Favouriting** (♥) a [D] song or album also keeps
-   it, without a playlist; it isn't a Jellyfin favourite yet: once the song shows up
-   without [D], favourite that one.
+4. **Add it to a playlist** to keep it. Allstarr asks **Lidarr** for the song's whole
+   album (adding the artist, with only that album monitored) and waits for it, so it
+   comes in Lidarr's quality (Soulseek, torrents, YouTube) into `MUSIC_DIR`; then that
+   copy goes into the playlist. That can take minutes to hours, so it carries on in the
+   background: the song shows up in the playlist once it's in (reopen the playlist).
+   Already in Lidarr, it goes in within seconds. Only when Lidarr can't get it (it
+   doesn't know the album, nothing turns up for ~3 minutes after its search, the
+   download fails, or 6 hours pass) is Deezer's copy kept instead, in
+   `YOUTUBE_DIR/Allstarr`, within seconds. Lidarr keeps the album monitored either
+   way, so it may still get it later. Several songs at once work too, mixed with your
+   own. **Favouriting** (♥) a [D] song does the same and makes the kept song your
+   Jellyfin favourite; a [D] album goes to Lidarr whole (Deezer's copy when it can't).
+   The waiting isn't remembered across an Allstarr restart: add the song again.
 5. **Radio** (Feishin's Track radio and Artist radio, Finamp's Instant Mix) is new
    music, like YouTube Music's radio: the song, then 25-100 songs from Deezer's radio
    for its artist (the artist and artists their listeners also play), leaving out what
@@ -566,7 +588,8 @@ the app. **Allstarr** sits between the app and Jellyfin:
    in your library's mix for it. Where Deezer has nothing (a very small artist), you
    get Jellyfin's own mix of your library.
 
-   This is a small addition to Allstarr (`build/allstarr/deezer-radio.patch`), so the
+   This and keeping through Lidarr are small additions to Allstarr
+   (`build/allstarr/deezer-radio.patch`), so the
    stack builds its Allstarr image itself: `bootstrap.sh` does it the first time (a
    few minutes). Deezer's radio is free and needs no account, but it's only used when
    Deezer is Allstarr's source. To go back to the plain published image, see the

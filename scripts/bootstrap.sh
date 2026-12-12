@@ -118,10 +118,11 @@ step "Folders"
 # The media and download folders (and qBittorrent's incomplete folder). Only these
 # folders are chowned, never what's already in them.
 mkdir -p "$MOVIES_DIR" "$SERIES_DIR" "$MUSIC_DIR" "$TORRENTS_DIR/incomplete" "$TORRENTS_DIR/lidarr-youtube" \
+  "$TORRENTS_DIR/slskd/.incomplete" \
   "$YOUTUBE_DIR" "$YOUTUBE_DIR/Discover Weekly" "$YOUTUBE_DIR/Allstarr" "$PLAYLISTS_DIR"
 chown "$PUID:$PGID" "$MOVIES_DIR" "$SERIES_DIR" "$MUSIC_DIR" "$TORRENTS_DIR" "$TORRENTS_DIR/incomplete" \
-  "$TORRENTS_DIR/lidarr-youtube" "$YOUTUBE_DIR" "$YOUTUBE_DIR/Discover Weekly" "$YOUTUBE_DIR/Allstarr" \
-  "$PLAYLISTS_DIR"
+  "$TORRENTS_DIR/lidarr-youtube" "$TORRENTS_DIR/slskd" "$TORRENTS_DIR/slskd/.incomplete" \
+  "$YOUTUBE_DIR" "$YOUTUBE_DIR/Discover Weekly" "$YOUTUBE_DIR/Allstarr" "$PLAYLISTS_DIR"
 say "movies $MOVIES_DIR, series $SERIES_DIR, music $MUSIC_DIR, downloads $TORRENTS_DIR (as $MOVIES_PATH, $SERIES_PATH, $MUSIC_PATH, $TORRENTS_PATH in the apps)"
 say "YouTube downloads $YOUTUBE_DIR, playlist CSV drop folder $PLAYLISTS_DIR"
 mkdir -p config/{sonarr,radarr,lidarr,metube,playlist-import,prowlarr,bazarr/config,qbittorrent/qBittorrent,seerr,dispatcharr} \
@@ -159,6 +160,12 @@ for app in explo allstarr; do
 done
 seed $T/explo/explo.env       config/explo/.env          raw "$PUID:$PGID"
 seed $T/allstarr/allstarr.env config/allstarr/.env       raw "$PUID:$PGID"
+# slskd (Soulseek): its settings with a key of its own for Lidarr, made once
+mkdir -p config/slskd && chown "$PUID:$PGID" config/slskd
+[ -e config/slskd/slskd.yml ] || SLSKD_API_KEY=$(random_string 40)
+seed $T/slskd/slskd.yml       config/slskd/slskd.yml     yaml "$PUID:$PGID"
+SLSKD_API_KEY=$(sed -n "s/^ *key: '\(.*\)'$/\1/p" config/slskd/slskd.yml | head -1)
+SOULSEEK_USER=$(env_val SOULSEEK_USER)
 seed $T/prowlarr/config.xml config/prowlarr/config.xml xml "$PUID:$PGID"
 
 QCONF=config/qbittorrent/qBittorrent/qBittorrent.conf
@@ -197,6 +204,8 @@ fi
 step "Starting the stack"
 services=$(docker compose config --services)
 [ -e config/bazarr/config/config.yaml ] || services=$(grep -vx bazarr <<<"$services")
+# slskd only with a Soulseek login in .env
+[ -n "$SOULSEEK_USER" ] || services=$(grep -vx slskd <<<"$services")
 # Allstarr's and Explo's images are built here (their patches); say so, a first build
 # takes minutes.
 docker compose config --images 2>/dev/null | grep -E '^(allstarr-deezer-radio|explo-patched):' | while read -r img; do
@@ -485,6 +494,11 @@ if ! wait_for http://localhost:8686/ping 300; then
 elif arr_login lidarr; then
   if S=$(render $T/lidarr/settings.json json); then
     want=$(env_val MUSIC_QUALITY_PROFILE); want=${want:-Music}
+    # The old default (256-320 as one tier) becomes the new one: 320 first, then down.
+    if [ "$(env_val MUSIC_QUALITIES)" = "MP3-320/MP3-VBR-V0/AAC-320/MP3-256/MP3-VBR-V2/AAC-256,MP3-224/MP3-192/AAC-192,AAC-VBR" ]; then
+      sed -i 's|^MUSIC_QUALITIES=.*|MUSIC_QUALITIES=MP3-320/AAC-320,MP3-VBR-V0,MP3-256/AAC-256,MP3-VBR-V2/MP3-224,MP3-192/AAC-192,AAC-VBR,MP3-160/MP3-128|' .env \
+        && say "MUSIC_QUALITIES in .env: the new default, 320 first, then down"
+    fi
     # MUSIC_QUALITIES builds that profile, rebuilt every run: tiers best first, separated
     # by commas, qualities sharing a tier by /. Empty: use the profile as it is in Lidarr.
     tiers=$(jq -cn --arg q "$(env_val MUSIC_QUALITIES)" '$q | split(",")
@@ -583,6 +597,30 @@ elif arr_login lidarr; then
             | .fields |= map(if .name == "downloadPath" then .value = $p
                              elif .name == "trustedSessionGeneratorUrl" then .value = "http://bgutil:4416" else . end)')
       [ -n "$yt" ] && arr_add lidarr downloadclient "$yt" || problem "lidarr: Tubifarry's YouTube download client isn't in its list"
+      # Soulseek (slskd), with a Soulseek login in .env: first in the delay profile and
+      # the indexer Lidarr prefers, so its FLAC/320 copies win over torrents and YouTube
+      # at equal quality.
+      if [ -n "$SOULSEEK_USER" ] && [ -n "$SLSKD_API_KEY" ]; then
+        while IFS= read -r dp; do
+          new=$(jq -c '.items |= ([(map(select(.protocol == "SoulseekDownloadProtocol"))[0]
+                    // {name: "Soulseek", protocol: "SoulseekDownloadProtocol", delay: 0}) + {allowed: true}]
+                  + map(select(.protocol != "SoulseekDownloadProtocol")))' <<<"$dp")
+          [ "$new" = "$(jq -c . <<<"$dp")" ] && continue
+          arr lidarr PUT "delayprofile/$(jq -r .id <<<"$dp")" "$new" >/dev/null \
+            && say "delay profile: Soulseek allowed, first" || problem "lidarr: could not allow Soulseek in the delay profile"
+        done < <(arr lidarr GET delayprofile | jq -c '.[]')
+        sk=$(arr lidarr GET indexer/schema | jq -c --arg k "$SLSKD_API_KEY" '[.[] | select(.implementationName == "Slskd")][0] // empty
+              | .name = "Soulseek" | .priority = 10 | .enableRss = false
+              | .enableAutomaticSearch = true | .enableInteractiveSearch = true
+              | .fields |= map(if .name == "baseUrl" then .value = "http://gluetun:5030"
+                               elif .name == "apiKey" then .value = $k else . end)')
+        [ -n "$sk" ] && arr_add lidarr indexer "$sk" || problem "lidarr: Tubifarry's Soulseek indexer isn't in its list"
+        sk=$(arr lidarr GET downloadclient/schema | jq -c --arg k "$SLSKD_API_KEY" '[.[] | select(.implementationName == "Slskd")][0] // empty
+              | .name = "Soulseek" | .enable = true | .priority = 1
+              | .fields |= map(if .name == "baseUrl" then .value = "http://gluetun:5030"
+                               elif .name == "apiKey" then .value = $k else . end)')
+        [ -n "$sk" ] && arr_add lidarr downloadclient "$sk" || problem "lidarr: Tubifarry's Soulseek download client isn't in its list"
+      fi
     fi
     for section in naming mediamanagement downloadclient; do
       jq -s '.[0] * .[1]' <(arr lidarr GET "config/$section") <(jq ".config.$section" <<<"$S") \
@@ -732,6 +770,12 @@ else
   # Its kept folder as Jellyfin sees it (YOUTUBE_DIR is /media/youtube there): a song
   # added to a playlist has Jellyfin look at just that folder, so it's in within seconds.
   file_set "$ALLSTARR_ENV" JELLYFIN_KEPT_PATH /media/youtube/Allstarr
+  # A song you don't have that you add to a playlist or favourite comes from Lidarr
+  # first, its whole album, into MUSIC_DIR (Jellyfin's /media/music); only when Lidarr
+  # can't get it does Allstarr keep its own copy (the patch).
+  file_set "$ALLSTARR_ENV" LIDARR_URL http://lidarr:8686
+  file_set "$ALLSTARR_ENV" LIDARR_API_KEY "$(env_val LIDARR_API_KEY)"
+  file_set "$ALLSTARR_ENV" LIDARR_JELLYFIN_PATH /media/music
   file_set "$ALLSTARR_ENV" ADMIN_TRUSTED_SUBNETS "$(env_val LAN_SUBNETS)"
   # A Deezer account in .env makes Deezer its source; without one, the file decides
   # (SquidWTF unless you changed it).

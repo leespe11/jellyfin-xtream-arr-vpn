@@ -10,6 +10,7 @@ services:
       - 8096:8096          # Jellyfin web UI, published to your LAN
       - 8080:8080
       - 9191:9191
+      - 5030:5030          # slskd web UI
     environment:
       - VPN_SERVICE_PROVIDER=${VPN_SERVICE_PROVIDER}
       - VPN_TYPE=wireguard
@@ -45,6 +46,33 @@ services:
       - ./config/qbittorrent:/config
       - ${DATA_ROOT:-/mnt/storage}:/data
       - ./scripts/qbit-https-trackers.sh:/scripts/qbit-https-trackers.sh:ro
+    restart: unless-stopped
+
+  # slskd: Soulseek, people sharing their music folders, often in FLAC or 320 and song by
+  # song. Lidarr searches and downloads through it (Tubifarry), before torrents and
+  # YouTube. Behind the VPN like qBittorrent. Your Soulseek login is SOULSEEK_USER and
+  # SOULSEEK_PASSWORD in .env (no sign-up page: the first login makes the account);
+  # without it bootstrap.sh doesn't start it. Shares your Lidarr music read-only (people
+  # often won't share with someone who shares nothing). Settings: config/slskd/slskd.yml;
+  # web page on 5030 (admin login). No incoming port (the VPN's one is qBittorrent's):
+  # it still works, just not with peers that have none either.
+  slskd:
+    image: slskd/slskd:0.26.2
+    container_name: slskd
+    network_mode: service:gluetun
+    depends_on:
+      gluetun:
+        condition: service_healthy
+        restart: true
+    user: "${PUID}:${PGID}"
+    environment:
+      - TZ=${TZ}
+      - SLSKD_SLSK_USERNAME=${SOULSEEK_USER:-}
+      - SLSKD_SLSK_PASSWORD=${SOULSEEK_PASSWORD:-}
+      - SLSKD_REMOTE_CONFIGURATION=false
+    volumes:
+      - ./config/slskd:/app
+      - ${DATA_ROOT:-/mnt/storage}:/data
     restart: unless-stopped
 
   prowlarr:
@@ -204,18 +232,20 @@ services:
   # of Jellyfin's 8096 (same login): it passes everything through to Jellyfin and adds
   # songs you don't have to the search results, from Tidal through SquidWTF's public
   # servers (no account). Playing one downloads it into a 24-hour cache; adding it to a
-  # playlist (or favouriting it, ♥) keeps it, in YOUTUBE_DIR/Allstarr, part of the Music
-  # library. Settings:
+  # playlist (or favouriting it, ♥) keeps it: Lidarr gets its album into MUSIC_DIR, and
+  # only when Lidarr can't is Allstarr's own copy kept, in YOUTUBE_DIR/Allstarr. Both
+  # are in the Music library. Settings:
   # config/allstarr/.env (bootstrap.sh fills in the Jellyfin link every run); its web
   # page, port 5275 with your Jellyfin admin login, edits the same file. Outside the
   # VPN: it answers on 8080, which qBittorrent has inside gluetun.
   # Built here from Allstarr 2.0.5 plus build/allstarr/deezer-radio.patch, so radios
   # (Track radio, Artist radio, Instant Mix) are new songs from Deezer's artist radio and
-  # a [D] song added to a playlist is kept and goes in as the kept copy.
+  # a [D] song added to a playlist or favourited is kept (Lidarr first) and goes in as
+  # the kept copy.
   # Built once, when this tag is missing (a few minutes); a new tag rebuilds it. To go
   # back to the published image: image: ghcr.io/sopat712/allstarr:2.0.5, no build.
   allstarr:
-    image: allstarr-deezer-radio:2.0.5-6
+    image: allstarr-deezer-radio:2.0.5-7
     build:
       context: ./build/allstarr
       args:

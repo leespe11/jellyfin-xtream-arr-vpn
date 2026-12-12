@@ -226,6 +226,643 @@ index 0000000..2e198ba
 +        return sb.ToString();
 +    }
 +}
+diff --git a/allstarr/Controllers/JellyfinController.LidarrKeep.cs b/allstarr/Controllers/JellyfinController.LidarrKeep.cs
+new file mode 100644
+index 0000000..cc69bb0
+--- /dev/null
++++ b/allstarr/Controllers/JellyfinController.LidarrKeep.cs
+@@ -0,0 +1,631 @@
++using System.Collections.Concurrent;
++using System.Text;
++using System.Text.Json;
++using System.Text.Json.Nodes;
++using System.Text.RegularExpressions;
++using allstarr.Models.Domain;
++using allstarr.Services.Common;
++
++namespace allstarr.Controllers;
++
++/// <summary>
++/// Keeping a song you don't have (adding it to a playlist, favouriting it) asks Lidarr
++/// for its album first (LIDARR_URL, LIDARR_API_KEY), so it comes from Lidarr's indexers
++/// and download clients in the quality Lidarr is set to, and the whole album lands in
++/// Lidarr's music folder. Only once Lidarr can't (it doesn't know the album, its search
++/// finds nothing, the download fails, or LidarrWait passes) is the provider's copy kept
++/// instead, as before. Without the Lidarr settings, the provider's copy straight away.
++/// The waiting happens in the background and isn't remembered across a restart.
++/// </summary>
++public partial class JellyfinController
++{
++    private static readonly TimeSpan LidarrWait = TimeSpan.FromHours(6);
++    private static readonly TimeSpan LidarrPoll = TimeSpan.FromSeconds(20);
++    // After Lidarr's search has finished, this long with nothing downloading is a failure.
++    private static readonly TimeSpan LidarrGiveUp = TimeSpan.FromMinutes(3);
++    private static readonly TimeSpan LidarrRefreshWait = TimeSpan.FromMinutes(5);
++    private static readonly SemaphoreSlim LidarrAddLock = new(1, 1);
++    private static readonly ConcurrentDictionary<string, string> LibraryFolderIds = new();
++    private static readonly HashSet<string> LidarrInactiveStates =
++        new(StringComparer.OrdinalIgnoreCase) { "failed", "failedPending", "importFailed", "importBlocked", "ignored" };
++
++    private bool LidarrConfigured =>
++        !string.IsNullOrWhiteSpace(_configuration["Lidarr:Url"]) &&
++        !string.IsNullOrWhiteSpace(_configuration["Lidarr:ApiKey"]);
++
++    /// <summary>
++    /// Keeps an external song, Lidarr first, and returns its Jellyfin item id once Jellyfin
++    /// has it (null if it couldn't be kept or Jellyfin never showed it). waitingOnLidarr is
++    /// called when it starts waiting for a Lidarr download.
++    /// </summary>
++    private async Task<string?> KeepExternalSongAsync(
++        string songId, string? userId, HttpClient client, IHttpClientFactory httpClientFactory,
++        Action? waitingOnLidarr, bool favourite)
++    {
++        var (_, provider, externalId) = _localLibraryService.ParseSongId(songId);
++        if (provider == null || externalId == null)
++        {
++            return null;
++        }
++
++        if (LidarrConfigured)
++        {
++            var song = await _metadataService.GetSongAsync(provider, externalId);
++            if (song != null)
++            {
++                var relativePath = await KeepViaLidarrAsync(song, httpClientFactory, waitingOnLidarr);
++                if (relativePath != null)
++                {
++                    if (favourite)
++                    {
++                        await MarkTrackAsFavoritedAsync(songId, song);
++                    }
++
++                    await RefreshLibraryFolderAsync(client, LidarrJellyfinPath(relativePath));
++                    var id = await WaitForLibrarySongAsync(client, relativePath, userId);
++                    if (id == null)
++                    {
++                        _logger.LogWarning("Keep: Lidarr has {Path} but Jellyfin hasn't picked it up after {Minutes} minutes",
++                            relativePath, PlaylistAddWait.TotalMinutes);
++                    }
++
++                    return id;
++                }
++
++                _logger.LogInformation("Keep: Lidarr couldn't get {Artist} - {Title}; keeping {Provider}'s copy instead",
++                    song.Artist, song.Title, provider);
++            }
++        }
++
++        await CopyExternalTrackToKeptAsync(songId, provider, externalId);
++        var keptPath = FindKeptRelativePath(provider, externalId);
++        if (keptPath == null)
++        {
++            _logger.LogWarning("Keep: {SongId} could not be kept", songId);
++            return null;
++        }
++
++        await RefreshKeptFolderAsync(client);
++        var keptId = await WaitForLibrarySongAsync(client, keptPath, userId);
++        if (keptId == null)
++        {
++            _logger.LogWarning("Keep: Jellyfin hasn't picked up {Path} after {Minutes} minutes",
++                keptPath, PlaylistAddWait.TotalMinutes);
++        }
++
++        return keptId;
++    }
++
++    /// <summary>
++    /// Favouriting a song you don't have: kept (Lidarr first), then the library copy is
++    /// made a favourite of whoever favourited it.
++    /// </summary>
++    private async Task FavouriteExternalSongAsync(
++        string songId, string? userId, (string Name, string Value)? clientAuth, IHttpClientFactory httpClientFactory)
++    {
++        try
++        {
++            var client = httpClientFactory.CreateClient();
++            var libraryId = await KeepExternalSongAsync(songId, userId, client, httpClientFactory, null, favourite: true);
++            if (libraryId == null)
++            {
++                return;
++            }
++
++            var url = $"UserFavoriteItems/{libraryId}" +
++                      (string.IsNullOrEmpty(userId) ? "" : $"?userId={Uri.EscapeDataString(userId)}");
++            using var response = await PlaylistAddSendAsync(client, HttpMethod.Post, url, clientAuth);
++            if (response.IsSuccessStatusCode)
++            {
++                _logger.LogInformation("Favourite: kept {SongId} and made it a favourite", songId);
++            }
++            else
++            {
++                _logger.LogWarning("Favourite: Jellyfin answered {Status} favouriting the kept {SongId}", (int)response.StatusCode, songId);
++            }
++        }
++        catch (Exception ex)
++        {
++            _logger.LogError(ex, "Favourite failed for {SongId}", songId);
++        }
++    }
++
++    /// <summary>
++    /// Favouriting an album you don't have: Lidarr gets the album; the provider's copy of
++    /// its songs only when Lidarr can't.
++    /// </summary>
++    private async Task FavouriteExternalAlbumAsync(
++        string itemId, string provider, string externalId, IHttpClientFactory httpClientFactory)
++    {
++        try
++        {
++            if (LidarrConfigured && await FavouriteAlbumViaLidarrAsync(provider, externalId, httpClientFactory))
++            {
++                return;
++            }
++
++            await CopyExternalAlbumToKeptAsync(itemId, provider, externalId);
++        }
++        catch (Exception ex)
++        {
++            _logger.LogError(ex, "Favourite failed for album {ItemId}", itemId);
++        }
++    }
++
++    // True once Lidarr has the album (all of it, or what it could get); false sends it to
++    // the provider's copy, also when Lidarr can't be reached.
++    private async Task<bool> FavouriteAlbumViaLidarrAsync(string provider, string externalId, IHttpClientFactory httpClientFactory)
++    {
++        try
++        {
++            var album = await _metadataService.GetAlbumAsync(provider, externalId);
++            if (album != null)
++            {
++                using var lidarr = LidarrClient(httpClientFactory);
++                var lidarrAlbum = await FindOrAddLidarrAlbumAsync(lidarr, album.Artist, album.Title);
++                if (lidarrAlbum != null)
++                {
++                    var albumId = lidarrAlbum["id"]!.GetValue<int>();
++                    var done = await LidarrAlbumCompleteAsync(lidarr, albumId)
++                               || await SearchAndWaitAsync(lidarr, lidarrAlbum, null, () => LidarrAlbumCompleteAsync(lidarr, albumId));
++                    var anyFile = await LidarrAnyTrackFileAsync(lidarr, albumId);
++                    if (anyFile != null)
++                    {
++                        await RefreshLibraryFolderAsync(httpClientFactory.CreateClient(), LidarrJellyfinPath(anyFile));
++                        _logger.LogInformation("Favourite: Lidarr got the album {Artist} - {Album}{Partly}",
++                            album.Artist, album.Title, done ? "" : " (partly)");
++                        return true;
++                    }
++                }
++
++                _logger.LogInformation("Favourite: Lidarr couldn't get the album {Artist} - {Album}; keeping {Provider}'s copy instead",
++                    album.Artist, album.Title, provider);
++            }
++        }
++        catch (Exception ex)
++        {
++            _logger.LogWarning(ex, "Favourite: asking Lidarr for album {Provider}-{Id} failed; keeping {Provider}'s copy instead",
++                provider, externalId, provider);
++        }
++
++        return false;
++    }
++
++    // The song's file in Lidarr, relative to Lidarr's root folder, once Lidarr has it;
++    // null when Lidarr couldn't get it.
++    private async Task<string?> KeepViaLidarrAsync(Song song, IHttpClientFactory httpClientFactory, Action? waitingOnLidarr)
++    {
++        try
++        {
++            using var lidarr = LidarrClient(httpClientFactory);
++            var album = await FindOrAddLidarrAlbumAsync(lidarr, song.Artist, song.Album);
++            if (album == null)
++            {
++                return null;
++            }
++
++            var albumId = album["id"]!.GetValue<int>();
++            var path = await LidarrTrackFileAsync(lidarr, albumId, song.Title);
++            if (path != null)
++            {
++                _logger.LogInformation("Keep: Lidarr already has {Artist} - {Title}", song.Artist, song.Title);
++                return path;
++            }
++
++            await SearchAndWaitAsync(lidarr, album, waitingOnLidarr, async () =>
++                (path = await LidarrTrackFileAsync(lidarr, albumId, song.Title)) != null ||
++                await LidarrAlbumCompleteAsync(lidarr, albumId));
++            if (path == null && await LidarrAlbumCompleteAsync(lidarr, albumId))
++            {
++                _logger.LogInformation("Keep: Lidarr got {Album} but it has no song called {Title}", song.Album, song.Title);
++            }
++
++            return path;
++        }
++        catch (Exception ex)
++        {
++            _logger.LogWarning(ex, "Keep: asking Lidarr for {Artist} - {Title} failed", song.Artist, song.Title);
++            return null;
++        }
++    }
++
++    private HttpClient LidarrClient(IHttpClientFactory httpClientFactory)
++    {
++        var client = httpClientFactory.CreateClient();
++        client.BaseAddress = new Uri(_configuration["Lidarr:Url"]!.TrimEnd('/') + "/api/v1/");
++        client.DefaultRequestHeaders.Add("X-Api-Key", _configuration["Lidarr:ApiKey"]);
++        client.Timeout = TimeSpan.FromMinutes(2);
++        return client;
++    }
++
++    private static async Task<JsonNode?> LidarrAsync(HttpClient lidarr, HttpMethod method, string path, JsonNode? body = null)
++    {
++        using var request = new HttpRequestMessage(method, path);
++        if (body != null)
++        {
++            request.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
++        }
++
++        using var response = await lidarr.SendAsync(request);
++        var text = await response.Content.ReadAsStringAsync();
++        if (!response.IsSuccessStatusCode)
++        {
++            throw new HttpRequestException($"Lidarr answered {(int)response.StatusCode} to {method} {path}: {text[..Math.Min(text.Length, 300)]}");
++        }
++
++        return string.IsNullOrWhiteSpace(text) ? null : JsonNode.Parse(text);
++    }
++
++    // The album in Lidarr: looked up by artist and album name, added (with its artist,
++    // whose other albums stay unmonitored) when Lidarr doesn't have it, and monitored.
++    private async Task<JsonNode?> FindOrAddLidarrAlbumAsync(HttpClient lidarr, string? artist, string? albumTitle)
++    {
++        if (string.IsNullOrWhiteSpace(artist) || string.IsNullOrWhiteSpace(albumTitle))
++        {
++            return null;
++        }
++
++        var found = await LidarrAsync(lidarr, HttpMethod.Get,
++            $"album/lookup?term={Uri.EscapeDataString($"{artist} {albumTitle}")}") as JsonArray;
++        var best = found?
++            .Where(a => a != null && ArtistsMatch(a["artist"]?["artistName"]?.GetValue<string>(), artist))
++            .Select(a => (album: a!, score: AlbumScore(a!["title"]?.GetValue<string>(), albumTitle)))
++            .Where(x => x.score > 0)
++            .OrderByDescending(x => x.score)
++            .Select(x => x.album)
++            .FirstOrDefault();
++        if (best == null)
++        {
++            _logger.LogInformation("Keep: Lidarr doesn't know the album {Artist} - {Album}", artist, albumTitle);
++            return null;
++        }
++
++        var foreignAlbumId = best["foreignAlbumId"]!.GetValue<string>();
++        await LidarrAddLock.WaitAsync();
++        try
++        {
++            var album = await LidarrAlbumByForeignIdAsync(lidarr, foreignAlbumId);
++            if (album == null)
++            {
++                var roots = await LidarrAsync(lidarr, HttpMethod.Get, "rootfolder") as JsonArray;
++                var root = roots?.FirstOrDefault();
++                if (root == null)
++                {
++                    _logger.LogWarning("Keep: Lidarr has no root folder");
++                    return null;
++                }
++
++                var qualityProfile = root["defaultQualityProfileId"]?.GetValue<int>() ?? 0;
++                if (qualityProfile == 0)
++                {
++                    qualityProfile = (await LidarrAsync(lidarr, HttpMethod.Get, "qualityprofile") as JsonArray)?
++                        .FirstOrDefault()?["id"]?.GetValue<int>() ?? 1;
++                }
++
++                var metadataProfile = root["defaultMetadataProfileId"]?.GetValue<int>() ?? 0;
++                if (metadataProfile == 0)
++                {
++                    metadataProfile = (await LidarrAsync(lidarr, HttpMethod.Get, "metadataprofile") as JsonArray)?
++                        .FirstOrDefault()?["id"]?.GetValue<int>() ?? 1;
++                }
++
++                var body = best.DeepClone();
++                body["monitored"] = true;
++                body["anyReleaseOk"] = true;
++                body["addOptions"] = new JsonObject { ["searchForNewAlbum"] = false };
++                if (body["artist"] is JsonObject artistNode)
++                {
++                    artistNode["qualityProfileId"] = qualityProfile;
++                    artistNode["metadataProfileId"] = metadataProfile;
++                    artistNode["rootFolderPath"] = root["path"]!.GetValue<string>();
++                    artistNode["monitored"] = true;
++                    artistNode["monitorNewItems"] = "none";
++                    artistNode["addOptions"] = new JsonObject { ["monitor"] = "none", ["searchForMissingAlbums"] = false };
++                }
++
++                try
++                {
++                    await LidarrAsync(lidarr, HttpMethod.Post, "album", body);
++                    _logger.LogInformation("Keep: added {Artist} - {Album} to Lidarr", artist, best["title"]?.GetValue<string>());
++                }
++                catch (HttpRequestException ex)
++                {
++                    // Already there (its artist added it meanwhile): found below.
++                    _logger.LogDebug(ex, "Keep: adding the album to Lidarr");
++                }
++
++                // Lidarr fills in the artist (and unmonitors what it wasn't told to
++                // monitor) in a refresh after the add; the monitoring is set after it.
++                var started = DateTime.UtcNow;
++                while (DateTime.UtcNow - started < LidarrRefreshWait)
++                {
++                    await Task.Delay(TimeSpan.FromSeconds(3));
++                    var commands = await LidarrAsync(lidarr, HttpMethod.Get, "command") as JsonArray;
++                    var refreshing = commands?.Any(c =>
++                        c?["name"]?.GetValue<string>() is "RefreshArtist" or "RefreshAlbum" &&
++                        c["status"]?.GetValue<string>() is "queued" or "started") ?? false;
++                    album = await LidarrAlbumByForeignIdAsync(lidarr, foreignAlbumId);
++                    if (!refreshing && album != null)
++                    {
++                        break;
++                    }
++                }
++
++                if (album == null)
++                {
++                    _logger.LogWarning("Keep: Lidarr didn't list {Album} after adding it", albumTitle);
++                    return null;
++                }
++            }
++
++            var albumId = album["id"]!.GetValue<int>();
++            await LidarrAsync(lidarr, HttpMethod.Put, "album/monitor",
++                new JsonObject { ["albumIds"] = new JsonArray(albumId), ["monitored"] = true });
++            var artistId = album["artistId"]?.GetValue<int>() ?? 0;
++            if (artistId > 0)
++            {
++                var artistNode = await LidarrAsync(lidarr, HttpMethod.Get, $"artist/{artistId}");
++                if (artistNode != null && artistNode["monitored"]?.GetValue<bool>() != true)
++                {
++                    artistNode["monitored"] = true;
++                    await LidarrAsync(lidarr, HttpMethod.Put, $"artist/{artistId}", artistNode);
++                }
++            }
++
++            return album;
++        }
++        finally
++        {
++            LidarrAddLock.Release();
++        }
++    }
++
++    private static async Task<JsonNode?> LidarrAlbumByForeignIdAsync(HttpClient lidarr, string foreignAlbumId) =>
++        (await LidarrAsync(lidarr, HttpMethod.Get, $"album?foreignAlbumId={Uri.EscapeDataString(foreignAlbumId)}") as JsonArray)?
++        .FirstOrDefault();
++
++    // Has Lidarr search for the album, then waits until done() says so (true), the
++    // download fails or nothing turns up (false), or LidarrWait passes (false).
++    private async Task<bool> SearchAndWaitAsync(HttpClient lidarr, JsonNode album, Action? waiting, Func<Task<bool>> done)
++    {
++        var albumId = album["id"]!.GetValue<int>();
++        var command = await LidarrAsync(lidarr, HttpMethod.Post, "command",
++            new JsonObject { ["name"] = "AlbumSearch", ["albumIds"] = new JsonArray(albumId) });
++        var commandId = command?["id"]?.GetValue<int>() ?? 0;
++        _logger.LogInformation("Keep: Lidarr is searching for {Album}", album["title"]?.GetValue<string>());
++        waiting?.Invoke();
++
++        var started = DateTime.UtcNow;
++        DateTime? quietSince = null;
++        while (DateTime.UtcNow - started < LidarrWait)
++        {
++            await Task.Delay(LidarrPoll);
++            if (await done())
++            {
++                return true;
++            }
++
++            var searching = false;
++            if (commandId > 0)
++            {
++                var status = (await LidarrAsync(lidarr, HttpMethod.Get, $"command/{commandId}"))?["status"]?.GetValue<string>();
++                searching = status is "queued" or "started";
++            }
++
++            var queue = await LidarrAsync(lidarr, HttpMethod.Get, $"queue/details?albumIds={albumId}") as JsonArray;
++            var downloading = queue?.Any(q =>
++                q != null && !LidarrInactiveStates.Contains(q["trackedDownloadState"]?.GetValue<string>() ?? "")) ?? false;
++            if (searching || downloading)
++            {
++                quietSince = null;
++                continue;
++            }
++
++            quietSince ??= DateTime.UtcNow;
++            if (DateTime.UtcNow - quietSince > LidarrGiveUp)
++            {
++                _logger.LogInformation("Keep: Lidarr found nothing it could download for {Album}", album["title"]?.GetValue<string>());
++                return false;
++            }
++        }
++
++        _logger.LogInformation("Keep: Lidarr didn't finish {Album} within {Hours} hours", album["title"]?.GetValue<string>(), LidarrWait.TotalHours);
++        return false;
++    }
++
++    private static async Task<bool> LidarrAlbumCompleteAsync(HttpClient lidarr, int albumId)
++    {
++        var stats = (await LidarrAsync(lidarr, HttpMethod.Get, $"album/{albumId}"))?["statistics"];
++        var files = stats?["trackFileCount"]?.GetValue<int>() ?? 0;
++        var tracks = stats?["trackCount"]?.GetValue<int>() ?? 0;
++        return files > 0 && files >= tracks;
++    }
++
++    // The song's file in the album, relative to Lidarr's root folder.
++    private async Task<string?> LidarrTrackFileAsync(HttpClient lidarr, int albumId, string? title)
++    {
++        var tracks = await LidarrAsync(lidarr, HttpMethod.Get, $"track?albumId={albumId}") as JsonArray;
++        var track = tracks?.FirstOrDefault(t => t?["hasFile"]?.GetValue<bool>() == true &&
++                                                TitlesMatch(t["title"]?.GetValue<string>(), title));
++        var fileId = track?["trackFileId"]?.GetValue<int>() ?? 0;
++        if (fileId == 0)
++        {
++            return null;
++        }
++
++        var path = (await LidarrAsync(lidarr, HttpMethod.Get, $"trackfile/{fileId}"))?["path"]?.GetValue<string>();
++        return path == null ? null : await LidarrRelativePathAsync(lidarr, path);
++    }
++
++    private async Task<string?> LidarrAnyTrackFileAsync(HttpClient lidarr, int albumId)
++    {
++        var path = (await LidarrAsync(lidarr, HttpMethod.Get, $"trackfile?albumId={albumId}") as JsonArray)?
++            .FirstOrDefault()?["path"]?.GetValue<string>();
++        return path == null ? null : await LidarrRelativePathAsync(lidarr, path);
++    }
++
++    private static async Task<string> LidarrRelativePathAsync(HttpClient lidarr, string path)
++    {
++        path = path.Replace('\\', '/');
++        var roots = await LidarrAsync(lidarr, HttpMethod.Get, "rootfolder") as JsonArray;
++        var root = roots?
++            .Select(r => r?["path"]?.GetValue<string>()?.Replace('\\', '/').TrimEnd('/'))
++            .FirstOrDefault(r => r != null && path.StartsWith(r + "/", StringComparison.Ordinal));
++        return root == null ? path.TrimStart('/') : path[(root.Length + 1)..];
++    }
++
++    // Lidarr's root folder as Jellyfin sees it (LIDARR_JELLYFIN_PATH, /media/music here).
++    private string? LidarrJellyfinPath(string relativePath)
++    {
++        var root = _configuration["Lidarr:JellyfinPath"]?.Replace('\\', '/').TrimEnd('/');
++        return string.IsNullOrEmpty(root) ? null : $"{root}/{relativePath}";
++    }
++
++    // Asks Jellyfin to look at the file's album folder (or its artist folder, for a new
++    // album), which takes seconds; for a new artist it reports the new folder instead,
++    // and the library scan in WaitForLibrarySongAsync is the fallback.
++    private async Task RefreshLibraryFolderAsync(HttpClient client, string? jellyfinFilePath)
++    {
++        if (string.IsNullOrEmpty(jellyfinFilePath) || string.IsNullOrEmpty(_settings.LibraryId))
++        {
++            return;
++        }
++
++        try
++        {
++            var albumDir = jellyfinFilePath[..jellyfinFilePath.LastIndexOf('/')];
++            var artistDir = albumDir[..Math.Max(albumDir.LastIndexOf('/'), 0)];
++            foreach (var dir in new[] { albumDir, artistDir })
++            {
++                var id = await LibraryFolderIdAsync(client, dir);
++                if (id == null)
++                {
++                    continue;
++                }
++
++                using var refresh = await PlaylistAddSendAsync(client, HttpMethod.Post,
++                    $"Items/{id}/Refresh?Recursive=true&MetadataRefreshMode=Default&ImageRefreshMode=Default&ReplaceAllMetadata=false&ReplaceAllImages=false",
++                    null);
++                if (refresh.IsSuccessStatusCode)
++                {
++                    return;
++                }
++
++                LibraryFolderIds.TryRemove(dir, out _);
++            }
++
++            var updated = new JsonObject
++            {
++                ["Updates"] = new JsonArray(new JsonObject { ["Path"] = albumDir, ["UpdateType"] = "Created" })
++            };
++            using var request = new HttpRequestMessage(HttpMethod.Post, $"{_settings.Url?.TrimEnd('/')}/Library/Media/Updated")
++            {
++                Content = new StringContent(updated.ToJsonString(), Encoding.UTF8, "application/json")
++            };
++            request.Headers.TryAddWithoutValidation("Authorization", $"MediaBrowser Token=\"{_settings.ApiKey}\"");
++            using var updatedResponse = await client.SendAsync(request);
++        }
++        catch (Exception ex)
++        {
++            _logger.LogWarning(ex, "Keep: could not ask Jellyfin to look at {Path}", jellyfinFilePath);
++        }
++    }
++
++    private async Task<string?> LibraryFolderIdAsync(HttpClient client, string dir)
++    {
++        if (LibraryFolderIds.TryGetValue(dir, out var cached))
++        {
++            return cached;
++        }
++
++        var name = dir[(dir.LastIndexOf('/') + 1)..];
++        if (name.Length == 0)
++        {
++            return null;
++        }
++
++        var query = $"Items?ParentId={Uri.EscapeDataString(_settings.LibraryId!)}&Recursive=true&IsFolder=true" +
++                    $"&SearchTerm={Uri.EscapeDataString(name)}&Fields=Path&Limit=50";
++        using var response = await PlaylistAddSendAsync(client, HttpMethod.Get, query, null);
++        if (!response.IsSuccessStatusCode)
++        {
++            return null;
++        }
++
++        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
++        if (doc.RootElement.TryGetProperty("Items", out var items) && items.ValueKind == JsonValueKind.Array)
++        {
++            foreach (var item in items.EnumerateArray())
++            {
++                var path = item.TryGetProperty("Path", out var p) ? p.GetString()?.Replace('\\', '/').TrimEnd('/') : null;
++                if (string.Equals(path, dir, StringComparison.Ordinal))
++                {
++                    var id = item.GetProperty("Id").GetString()!;
++                    LibraryFolderIds[dir] = id;
++                    return id;
++                }
++            }
++        }
++
++        return null;
++    }
++
++    // "Good Girl Gone Bad (Deluxe Edition) [Remastered]" → "good girl gone bad".
++    private static string NormalizeName(string? s)
++    {
++        if (string.IsNullOrWhiteSpace(s))
++        {
++            return string.Empty;
++        }
++
++        s = s.ToLowerInvariant().Normalize(NormalizationForm.FormD);
++        s = Regex.Replace(s, @"\p{Mn}", "");
++        s = Regex.Replace(s, @"[\(\[][^\)\]]*[\)\]]", " ");
++        s = Regex.Replace(s, @"\s+-\s+.*\b(remaster\w*|version|edit|mix|live|mono|stereo|edition|deluxe)\b.*$", "");
++        s = Regex.Replace(s, @"\s(feat|ft|featuring)\.?\s.*$", "");
++        s = s.Replace("&", " and ");
++        return Regex.Replace(s, @"[^\p{L}\p{N}]+", " ").Trim();
++    }
++
++    private static bool TitlesMatch(string? a, string? b)
++    {
++        var x = NormalizeName(a);
++        var y = NormalizeName(b);
++        return x.Length > 0 && x == y;
++    }
++
++    private static bool ArtistsMatch(string? a, string? b)
++    {
++        var x = NormalizeName(a);
++        var y = NormalizeName(b);
++        return x.Length > 0 && y.Length > 0 &&
++               (x == y || x.StartsWith(y + " ", StringComparison.Ordinal) || y.StartsWith(x + " ", StringComparison.Ordinal) ||
++                x.Replace("the ", "") == y.Replace("the ", ""));
++    }
++
++    // 3: same name; 2: same before a ":" ("Good Girl Gone Bad: Reloaded"); 1: one name
++    // starts the other; 0: different album.
++    private static int AlbumScore(string? candidate, string? wanted)
++    {
++        var x = NormalizeName(candidate);
++        var y = NormalizeName(wanted);
++        if (x.Length == 0 || y.Length == 0)
++        {
++            return 0;
++        }
++
++        if (x == y)
++        {
++            return 3;
++        }
++
++        var xs = NormalizeName(candidate!.Split(':')[0]);
++        var ys = NormalizeName(wanted!.Split(':')[0]);
++        if (xs.Length > 0 && xs == ys)
++        {
++            return 2;
++        }
++
++        return x.StartsWith(y + " ", StringComparison.Ordinal) || y.StartsWith(x + " ", StringComparison.Ordinal) ? 1 : 0;
++    }
++}
 diff --git a/allstarr/Controllers/JellyfinController.ListenBrainzUsers.cs b/allstarr/Controllers/JellyfinController.ListenBrainzUsers.cs
 new file mode 100644
 index 0000000..41b99c2
@@ -278,10 +915,10 @@ index 3129746..bfcc5f0 100644
              if (string.IsNullOrWhiteSpace(itemId) && !string.IsNullOrWhiteSpace(deviceId))
 diff --git a/allstarr/Controllers/JellyfinController.PlaylistAdd.cs b/allstarr/Controllers/JellyfinController.PlaylistAdd.cs
 new file mode 100644
-index 0000000..3c6712f
+index 0000000..74bdaa4
 --- /dev/null
 +++ b/allstarr/Controllers/JellyfinController.PlaylistAdd.cs
-@@ -0,0 +1,264 @@
+@@ -0,0 +1,256 @@
 +using System.Net.Http.Headers;
 +using System.Text.Json;
 +using allstarr.Services.Common;
@@ -291,7 +928,8 @@ index 0000000..3c6712f
 +
 +/// <summary>
 +/// Add to Playlist works on songs you don't have: an external song added to a Jellyfin
-+/// playlist is kept (downloaded into the kept folder, like favouriting it), and once
++/// playlist is kept (from Lidarr, else the provider's copy into the kept folder: see
++/// JellyfinController.LidarrKeep.cs), and once
 +/// Jellyfin has picked the file up, that library song goes into the playlist. Songs
 +/// already in the library are added at once, as before. Jellyfin is asked to look at just
 +/// the kept folder (JELLYFIN_KEPT_PATH, the kept folder as Jellyfin sees it), so that
@@ -339,10 +977,13 @@ index 0000000..3c6712f
 +            var auth = AuthHeaderHelper.GetForwardAuthHeader(Request.Headers);
 +            var httpClientFactory = HttpContext.RequestServices.GetRequiredService<IHttpClientFactory>();
 +            _logger.LogInformation("Add to playlist {PlaylistId}: keeping {Count} external song(s) first", playlistId, external.Count);
-+            var work = Task.Run(() => AddExternalSongsToPlaylistAsync(playlistId, userId, external, auth, httpClientFactory));
-+            if (await Task.WhenAny(work, Task.Delay(PlaylistAddAnswerWait)) != work)
++            // The answer doesn't wait for a Lidarr download (minutes to hours).
++            var lidarrWaiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
++            var work = Task.Run(() => AddExternalSongsToPlaylistAsync(playlistId, userId, external, auth, httpClientFactory,
++                () => lidarrWaiting.TrySetResult()));
++            if (await Task.WhenAny(work, lidarrWaiting.Task, Task.Delay(PlaylistAddAnswerWait)) != work)
 +            {
-+                _logger.LogInformation("Add to playlist {PlaylistId}: still waiting for Jellyfin; finishing in the background", playlistId);
++                _logger.LogInformation("Add to playlist {PlaylistId}: still waiting for Lidarr or Jellyfin; finishing in the background", playlistId);
 +            }
 +        }
 +
@@ -351,29 +992,17 @@ index 0000000..3c6712f
 +
 +    private async Task AddExternalSongsToPlaylistAsync(
 +        string playlistId, string? userId, List<string> songIds,
-+        (string Name, string Value)? clientAuth, IHttpClientFactory httpClientFactory)
++        (string Name, string Value)? clientAuth, IHttpClientFactory httpClientFactory, Action? waitingOnLidarr = null)
 +    {
 +        var client = httpClientFactory.CreateClient();
 +        foreach (var songId in songIds)
 +        {
 +            try
 +            {
-+                var (_, provider, externalId) = _localLibraryService.ParseSongId(songId);
-+                await CopyExternalTrackToKeptAsync(songId, provider!, externalId!);
-+
-+                var relativePath = FindKeptRelativePath(provider!, externalId!);
-+                if (relativePath == null)
-+                {
-+                    _logger.LogWarning("Add to playlist: {SongId} could not be kept, so it wasn't added", songId);
-+                    continue;
-+                }
-+
-+                await RefreshKeptFolderAsync(client);
-+                var libraryId = await WaitForLibrarySongAsync(client, relativePath, userId);
++                var libraryId = await KeepExternalSongAsync(songId, userId, client, httpClientFactory, waitingOnLidarr, favourite: false);
 +                if (libraryId == null)
 +                {
-+                    _logger.LogWarning("Add to playlist: Jellyfin hasn't picked up {Path} after {Minutes} minutes; add it by hand once it shows up",
-+                        relativePath, PlaylistAddWait.TotalMinutes);
++                    _logger.LogWarning("Add to playlist: {SongId} wasn't added to playlist {PlaylistId}", songId, playlistId);
 +                    continue;
 +                }
 +
@@ -382,12 +1011,12 @@ index 0000000..3c6712f
 +                using var response = await PlaylistAddSendAsync(client, HttpMethod.Post, url, clientAuth);
 +                if (response.IsSuccessStatusCode)
 +                {
-+                    _logger.LogInformation("Add to playlist: kept {Path} and added it to playlist {PlaylistId}", relativePath, playlistId);
++                    _logger.LogInformation("Add to playlist: kept {SongId} and added it to playlist {PlaylistId}", songId, playlistId);
 +                }
 +                else
 +                {
-+                    _logger.LogWarning("Add to playlist: Jellyfin answered {Status} adding {Path} to playlist {PlaylistId}",
-+                        (int)response.StatusCode, relativePath, playlistId);
++                    _logger.LogWarning("Add to playlist: Jellyfin answered {Status} adding {SongId} to playlist {PlaylistId}",
++                        (int)response.StatusCode, songId, playlistId);
 +                }
 +            }
 +            catch (Exception ex)
@@ -547,10 +1176,54 @@ index 0000000..3c6712f
 +    }
 +}
 diff --git a/allstarr/Controllers/JellyfinController.cs b/allstarr/Controllers/JellyfinController.cs
-index e1f3840..8231bf4 100644
+index e1f3840..4f20bba 100644
 --- a/allstarr/Controllers/JellyfinController.cs
 +++ b/allstarr/Controllers/JellyfinController.cs
-@@ -1113,6 +1113,13 @@ public partial class JellyfinController : ControllerBase
+@@ -918,35 +918,19 @@ public partial class JellyfinController : ControllerBase
+             {
+                 _logger.LogInformation("Favoriting external album {ItemId}, downloading all tracks to kept folder", itemId);
+ 
+-                // Download entire album to kept folder in background
+-                _ = Task.Run(async () =>
+-                {
+-                    try
+-                    {
+-                        await CopyExternalAlbumToKeptAsync(itemId, provider!, externalId!);
+-                    }
+-                    catch (Exception ex)
+-                    {
+-                        _logger.LogError(ex, "Failed to copy external album {ItemId} to kept folder", itemId);
+-                    }
+-                });
++                // Lidarr gets the album; the kept folder only when it can't. In the background.
++                var albumHttp = HttpContext.RequestServices.GetRequiredService<IHttpClientFactory>();
++                _ = Task.Run(() => FavouriteExternalAlbumAsync(itemId, provider!, externalId!, albumHttp));
+             }
+             else
+             {
+                 _logger.LogInformation("Favoriting external track {ItemId}, copying to kept folder", itemId);
+ 
+-                // Copy the track to kept folder in background
+-                _ = Task.Run(async () =>
+-                {
+-                    try
+-                    {
+-                        await CopyExternalTrackToKeptAsync(itemId, provider!, externalId!);
+-                    }
+-                    catch (Exception ex)
+-                    {
+-                        _logger.LogError(ex, "Failed to copy external track {ItemId} to kept folder", itemId);
+-                    }
+-                });
++                // Kept (Lidarr first) and its library copy made a favourite, in the background.
++                var auth = AuthHeaderHelper.GetForwardAuthHeader(Request.Headers);
++                var trackHttp = HttpContext.RequestServices.GetRequiredService<IHttpClientFactory>();
++                var favouriteUserId = string.IsNullOrEmpty(userId) ? _settings.UserId : userId;
++                _ = Task.Run(() => FavouriteExternalSongAsync(itemId, favouriteUserId, auth, trackHttp));
+             }
+ 
+             // Return a minimal UserItemDataDto response
+@@ -1113,6 +1097,13 @@ public partial class JellyfinController : ControllerBase
                      });
                  }
  
@@ -564,7 +1237,7 @@ index e1f3840..8231bf4 100644
                  // Search for similar songs using artist and genre
                  var searchQuery = $"{song.Artist}";
                  var searchResult = await _metadataService.SearchSongsAsync(searchQuery, limit);
-@@ -1155,6 +1162,23 @@ public partial class JellyfinController : ControllerBase
+@@ -1155,6 +1146,23 @@ public partial class JellyfinController : ControllerBase
  
          var (result, statusCode) = await _proxyService.GetJsonAsync(endpoint, null, Request.Headers);
  
@@ -588,7 +1261,7 @@ index e1f3840..8231bf4 100644
          return HandleProxyResponse(result, statusCode);
      }
  
-@@ -1187,6 +1211,13 @@ public partial class JellyfinController : ControllerBase
+@@ -1187,6 +1195,13 @@ public partial class JellyfinController : ControllerBase
                      });
                  }
  
@@ -602,7 +1275,7 @@ index e1f3840..8231bf4 100644
                  // Get artist's albums to build a mix
                  var mixSongs = new List<Song>();
  
-@@ -1254,6 +1285,23 @@ public partial class JellyfinController : ControllerBase
+@@ -1254,6 +1269,23 @@ public partial class JellyfinController : ControllerBase
  
          var (result, statusCode) = await _proxyService.GetJsonAsync(endpoint, null, Request.Headers);
  
@@ -656,14 +1329,18 @@ index d27f29b..7ad41ec 100644
  builder.Services.AddSingleton<ScrobblingHelper>();
  
 diff --git a/allstarr/Services/Common/RuntimeEnvConfiguration.cs b/allstarr/Services/Common/RuntimeEnvConfiguration.cs
-index 218d017..4a2ddd0 100644
+index 218d017..b33f55c 100644
 --- a/allstarr/Services/Common/RuntimeEnvConfiguration.cs
 +++ b/allstarr/Services/Common/RuntimeEnvConfiguration.cs
-@@ -28,6 +28,7 @@ public static class RuntimeEnvConfiguration
+@@ -28,6 +28,11 @@ public static class RuntimeEnvConfiguration
              ["JELLYFIN_USER_ID"] = ["Jellyfin:UserId"],
              ["JELLYFIN_CLIENT_USERNAME"] = ["Jellyfin:ClientUsername"],
              ["JELLYFIN_LIBRARY_ID"] = ["Jellyfin:LibraryId"],
 +            ["JELLYFIN_KEPT_PATH"] = ["Jellyfin:KeptPath"],
++
++            ["LIDARR_URL"] = ["Lidarr:Url"],
++            ["LIDARR_API_KEY"] = ["Lidarr:ApiKey"],
++            ["LIDARR_JELLYFIN_PATH"] = ["Lidarr:JellyfinPath"],
  
              ["LIBRARY_DOWNLOAD_PATH"] = ["Library:DownloadPath"],
              ["LIBRARY_KEPT_PATH"] = ["Library:KeptPath"],
