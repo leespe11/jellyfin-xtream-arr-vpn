@@ -995,6 +995,93 @@ index 0000000..41b99c2
 +        }
 +    }
 +}
+diff --git a/allstarr/Controllers/JellyfinController.PlaybackInfo.cs b/allstarr/Controllers/JellyfinController.PlaybackInfo.cs
+new file mode 100644
+index 0000000..bf2f31c
+--- /dev/null
++++ b/allstarr/Controllers/JellyfinController.PlaybackInfo.cs
+@@ -0,0 +1,81 @@
++using Microsoft.AspNetCore.Mvc;
++
++namespace allstarr.Controllers;
++
++/// <summary>
++/// Playback info for a song you don't have ([D]): Jellyfin doesn't know it and answers
++/// without MediaSources, and Finamp reads the first media source of every song it plays
++/// ("Null check operator used on a null value"). Answered here, in Jellyfin's shape,
++/// from the provider's song; library songs still go to Jellyfin.
++/// </summary>
++public partial class JellyfinController
++{
++    [HttpGet("Items/{itemId}/PlaybackInfo")]
++    [HttpPost("Items/{itemId}/PlaybackInfo")]
++    public async Task<IActionResult> GetPlaybackInfo(string itemId)
++    {
++        var (isExternal, provider, type, externalId) = _localLibraryService.ParseExternalId(itemId);
++        if (!isExternal || provider == null || externalId == null || (type != null && type != "song"))
++        {
++            return await ProxyRequest($"Items/{itemId}/PlaybackInfo");
++        }
++
++        var song = await _metadataService.GetSongAsync(provider, externalId, HttpContext.RequestAborted);
++        if (song == null)
++        {
++            return _responseBuilder.CreateError(404, "Song not found");
++        }
++
++        // Deezer sends MP3; the others (Tidal through SquidWTF, Qobuz) FLAC.
++        var codec = provider.Equals("deezer", StringComparison.OrdinalIgnoreCase) ? "mp3" : "flac";
++        var source = new Dictionary<string, object?>
++        {
++            ["Protocol"] = "File",
++            ["Id"] = itemId,
++            ["Path"] = $"/music/{song.Artist}/{song.Album}/{song.Title}.{codec}",
++            ["Type"] = "Default",
++            ["Container"] = codec,
++            ["Name"] = song.Title,
++            ["IsRemote"] = false,
++            ["RunTimeTicks"] = (song.Duration ?? 0) * TimeSpan.TicksPerSecond,
++            ["SupportsTranscoding"] = false,
++            ["SupportsDirectStream"] = true,
++            ["SupportsDirectPlay"] = true,
++            ["IsInfiniteStream"] = false,
++            ["RequiresOpening"] = false,
++            ["RequiresClosing"] = false,
++            ["RequiresLooping"] = false,
++            ["SupportsProbing"] = false,
++            ["ReadAtNativeFramerate"] = false,
++            ["IgnoreDts"] = false,
++            ["IgnoreIndex"] = false,
++            ["GenPtsInput"] = false,
++            ["MediaStreams"] = new object[]
++            {
++                new Dictionary<string, object?>
++                {
++                    ["Codec"] = codec,
++                    ["Type"] = "Audio",
++                    ["Index"] = 0,
++                    ["Channels"] = 2,
++                    ["IsDefault"] = true,
++                    ["IsForced"] = false,
++                    ["IsInterlaced"] = false,
++                    ["IsExternal"] = false,
++                    ["IsTextSubtitleStream"] = false,
++                    ["SupportsExternalStream"] = false,
++                },
++            },
++            ["MediaAttachments"] = Array.Empty<object>(),
++            ["Formats"] = Array.Empty<string>(),
++            ["RequiredHttpHeaders"] = new Dictionary<string, string>(),
++            ["DefaultAudioStreamIndex"] = 0,
++        };
++
++        return new JsonResult(new Dictionary<string, object?>
++        {
++            ["MediaSources"] = new[] { source },
++            ["PlaySessionId"] = Guid.NewGuid().ToString("N"),
++        });
++    }
++}
 diff --git a/allstarr/Controllers/JellyfinController.PlaybackSessions.cs b/allstarr/Controllers/JellyfinController.PlaybackSessions.cs
 index 3129746..bfcc5f0 100644
 --- a/allstarr/Controllers/JellyfinController.PlaybackSessions.cs
