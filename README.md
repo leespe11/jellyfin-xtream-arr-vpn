@@ -128,7 +128,7 @@ jellyfin-xtream-arr-vpn/      the stack folder (this repo)
 ├── Series/                   SERIES_DIR
 ├── Music/                    MUSIC_DIR
 ├── torrents/                 TORRENTS_DIR
-├── youtube/                  YOUTUBE_DIR: songs saved one by one (Allstarr, playlist-import, Explo, MeTube)
+├── music-imports/            MUSIC_IMPORT_DIR: songs saved one by one (Allstarr, playlist-import, Explo, MeTube)
 ├── playlists/                PLAYLISTS_DIR: drop playlist CSVs here
 └── jellyfin/                 JELLYFIN_BULK_DIR, if you set one: artwork (metadata/) and STRM files (xtream-library/)
 ```
@@ -216,8 +216,11 @@ first start takes a few minutes, mostly Dispatcharr), and installs the
 [cron jobs](#maintenance). At the end it lists any problems and what's left to do by hand.
 
 It's safe to run again, for example after fixing a problem it listed: settings files are
-only created when missing, finished steps are skipped, and a login that's already set is
-never changed.
+only created when missing, finished steps are skipped, a login that's already set is
+never changed, and what you change in an app's own pages stays (see
+[Templates](#settings)). `scripts/bootstrap.sh --reapply` applies the profiles and
+settings from `.env` and `templates/` again, e.g. after changing `QUALITIES` or
+`MUSIC_QUALITIES`.
 
 ### 5. Finish by hand, in this order
 
@@ -269,7 +272,7 @@ All in `.env`; `.env.example` explains each one. The ones you're most likely to 
 | Setting | Default | What it does |
 |---|---|---|
 | `DATA_ROOT` | asked | Your media folder; mounted as `/data` in Sonarr, Radarr, Lidarr, Bazarr and qBittorrent |
-| `MOVIES_DIR`, `SERIES_DIR`, `MUSIC_DIR`, `TORRENTS_DIR`, `YOUTUBE_DIR`, `PLAYLISTS_DIR` | asked | Full paths of the folders inside `DATA_ROOT` (they must be inside it) |
+| `MOVIES_DIR`, `SERIES_DIR`, `MUSIC_DIR`, `TORRENTS_DIR`, `MUSIC_IMPORT_DIR`, `PLAYLISTS_DIR` | asked | Full paths of the folders inside `DATA_ROOT` (they must be inside it) |
 | `JELLYFIN_BULK_DIR` | empty | Jellyfin's artwork and STRM files; empty = `./config/jellyfin` |
 | `QUALITY_PROFILE` | `HD-1080p` | The profile Seerr requests with |
 | `QUALITIES` | `WEBDL-1080p,WEBRip-1080p,Bluray-1080p,HDTV-1080p` | What it accepts, as one group |
@@ -326,9 +329,15 @@ working setup; `{{NAME}}` in a template is filled in from `.env`.
 - Settings files (Jellyfin and plugin `.xml`, `qBittorrent.conf`, Bazarr's `config.yaml`,
   the `config.xml` files, Seerr's `settings.json`) are used only when a machine doesn't
   have that file yet.
-- The Sonarr/Radarr profiles, size limits, custom formats, naming and media management
-  are applied on every run, so changes made in their web pages are undone; change
-  `.env` or `templates/` instead.
+- App preferences (the Sonarr/Radarr/Lidarr quality profiles, custom formats, size
+  limits, naming and media management, Lidarr's delay profiles, Bazarr's language
+  profile, Seerr's libraries and scan times) are applied when the app is first set up,
+  then left alone, so what you change in their web pages stays. After changing them in
+  `.env` or `templates/`, run `scripts/bootstrap.sh --reapply`: that applies them
+  again, undoing changes made in the apps (and removes Sonarr/Radarr profiles other
+  than yours, unless something uses them).
+- Links between apps (API keys, addresses, the Deezer account, Allstarr's and Explo's
+  Jellyfin settings) follow `.env` every run.
 
 ---
 
@@ -444,9 +453,9 @@ Four ways in, all ending up in Jellyfin's **Music** library:
 
 | | For | Saves to |
 |---|---|---|
-| **Allstarr** (`:5274`) | Any song, searched and played right in Finamp or Feishin; ♥ or a playlist keeps it (through Lidarr) | `MUSIC_DIR`, or `YOUTUBE_DIR/Allstarr` when Lidarr can't |
-| **playlist-import** | Your YouTube Music (Google Takeout) and Spotify (Exportify) playlists | `YOUTUBE_DIR/Allstarr` from Deezer, else `YOUTUBE_DIR` from YouTube Music |
-| **MeTube** (`:8081`) | A YouTube link: what Deezer doesn't have (YouTube-only remixes, live versions, covers) | `YOUTUBE_DIR` |
+| **Allstarr** (`:5274`) | Any song, searched and played right in Finamp or Feishin; ♥ or a playlist keeps it (through Lidarr) | `MUSIC_DIR`, or `MUSIC_IMPORT_DIR/Allstarr` when Lidarr can't |
+| **playlist-import** | Your YouTube Music (Google Takeout) and Spotify (Exportify) playlists | `MUSIC_IMPORT_DIR/Allstarr` from Deezer, else `MUSIC_IMPORT_DIR` from YouTube Music |
+| **MeTube** (`:8081`) | A YouTube link: what Deezer doesn't have (YouTube-only remixes, live versions, covers) | `MUSIC_IMPORT_DIR` |
 | **Lidarr** (`:8686`) | Whole artists' albums, kept up to date: Soulseek and torrents first, YouTube as a fallback | `MUSIC_DIR` |
 
 ### Importing your playlists (YouTube Music, Spotify)
@@ -467,10 +476,10 @@ Four ways in, all ending up in Jellyfin's **Music** library:
    seconds each, so a 400-song playlist takes about an hour), the way a song kept from
    Finamp is, but never through Lidarr, which would fetch each song's whole album:
    - **From Deezer** (with `DEEZER_ARL` in `.env`): Allstarr keeps it in
-     `YOUTUBE_DIR/Allstarr`, MP3 320 with a paid account. A song is matched by its
+     `MUSIC_IMPORT_DIR/Allstarr`, MP3 320 with a paid account. A song is matched by its
      ISRC (Spotify) or by artist, title and length.
    - **From YouTube Music** otherwise, or when Deezer doesn't have it: M4A (YouTube's
-     own AAC, ~128 kbps) in `YOUTUBE_DIR` as `Artist/Album/Title [video id].m4a`,
+     own AAC, ~128 kbps) in `MUSIC_IMPORT_DIR` as `Artist/Album/Title [video id].m4a`,
      with tags and a square cover. A Spotify song is looked up by artist, title and
      length.
 
@@ -493,7 +502,7 @@ Lidarr's Manual Import, so nothing is downloaded twice. Songs saved from YouTube
 For what Deezer doesn't have (YouTube-only remixes, live versions, covers); anything
 else is easier through Allstarr. Paste a YouTube or YouTube Music link (a song, an album or a whole playlist), pick
 **Audio** and M4A or Opus (YouTube's own audio, not re-encoded). It saves to
-`YOUTUBE_DIR` as `Artist/Album/Track` (plain YouTube videos fall back to the channel
+`MUSIC_IMPORT_DIR` as `Artist/Album/Track` (plain YouTube videos fall back to the channel
 name and `Singles`), and Jellyfin picks it up from there.
 
 ### Lidarr
@@ -523,7 +532,6 @@ YouTube's AAC-VBR, and MP3 160/128 as the last resort. Each search takes the hig
 these it finds, from any source, and keeps it: upgrades are off, as in Sonarr and
 Radarr, so a lower one stays until you search the album again in Lidarr. FLAC (~300 MB
 an album) is left out; put `FLAC/ALAC,` at the front of `MUSIC_QUALITIES` to want it.
-A `.env` that still has the old default (256-320 as one tier) is switched to this one.
 Artists on another profile keep it: change them in Lidarr's Mass Editor.
 
 **Soulseek.** There's no sign-up page: the first time a name logs in, the account is
@@ -561,7 +569,7 @@ YouTube Music's discovery, without keeping everything it suggests:
    haven't heard, by artists like the ones you play. Explo takes the first 25
    (`MAX_TRACKS` in `config/explo/.env`; 0 for all).
 2. **Explo** fetches that playlist every Tuesday, downloads the songs from YouTube into
-   `YOUTUBE_DIR/Discover Weekly` and makes a Jellyfin playlist of them. Last week's
+   `MUSIC_IMPORT_DIR/Discover Weekly` and makes a Jellyfin playlist of them. Last week's
    songs are deleted first, so it takes ~250 MB however long you use it. To keep a song,
    add its album or artist in Lidarr.
 
@@ -577,7 +585,7 @@ their token, with **Enable submitting listens** ticked. Their plays then go to t
 account, [D] songs included (Allstarr uses the token in that plugin for whoever is
 playing). Without a token there, their plays aren't sent anywhere. Run `bootstrap.sh`
 and they get their own Discover Weekly too: the same Explo makes theirs an hour after
-yours (another hour for each further person), into `YOUTUBE_DIR/Discover Weekly/<their
+yours (another hour for each further person), into `MUSIC_IMPORT_DIR/Discover Weekly/<their
 name>`, as a playlist only they see. Explo is built here with a small patch
 (`build/explo/explo.patch`) so each person's weekly run replaces only their own playlist.
 
@@ -601,7 +609,7 @@ the app. **Allstarr** sits between the app and Jellyfin:
    Already in Lidarr, it goes in within seconds. Only when Lidarr can't get it (it
    doesn't know the album, nothing turns up for ~3 minutes after its search, the
    download fails, or 6 hours pass) is Deezer's copy kept instead, in
-   `YOUTUBE_DIR/Allstarr`, within seconds. Lidarr keeps the album monitored either
+   `MUSIC_IMPORT_DIR/Allstarr`, within seconds. Lidarr keeps the album monitored either
    way, so it may still get it later. Several songs at once work too, mixed with your
    own. **Favouriting** (♥) a [D] song does the same and makes the kept song your
    Jellyfin favourite; a [D] album goes to Lidarr whole (Deezer's copy when it can't).

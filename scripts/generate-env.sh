@@ -247,13 +247,13 @@ subfolder TORRENTS_DIR "Downloads (torrents)" torrents
 # the first two; bootstrap.sh makes them, empty).
 if music_on; then
   subfolder MUSIC_DIR "Music (Lidarr's albums)" Music
-  subfolder YOUTUBE_DIR "Songs saved one by one (Allstarr, playlist imports, Discover Weekly)" youtube
+  subfolder MUSIC_IMPORT_DIR "Songs saved one by one (Allstarr, playlist imports, Discover Weekly)" music-imports
   subfolder PLAYLISTS_DIR "Drop folder for playlist CSVs to import" playlists
 else
-  once MUSIC_DIR "$root/Music"; once YOUTUBE_DIR "$root/youtube"; once PLAYLISTS_DIR "$root/playlists"
+  once MUSIC_DIR "$root/Music"; once MUSIC_IMPORT_DIR "$root/music-imports"; once PLAYLISTS_DIR "$root/playlists"
 fi
 dirs=("$(env_val MOVIES_DIR)" "$(env_val SERIES_DIR)" "$(env_val TORRENTS_DIR)/incomplete")
-! music_on || dirs+=("$(env_val MUSIC_DIR)" "$(env_val YOUTUBE_DIR)" "$(env_val PLAYLISTS_DIR)")
+! music_on || dirs+=("$(env_val MUSIC_DIR)" "$(env_val MUSIC_IMPORT_DIR)" "$(env_val PLAYLISTS_DIR)")
 for d in "${dirs[@]}"; do
   [ -d "$d" ] || { mkdir -p "$d" && echo "  created $d"; }
 done

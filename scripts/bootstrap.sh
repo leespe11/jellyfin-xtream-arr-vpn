@@ -17,16 +17,41 @@
 #   cron           the nightly job, artwork shrinking, after-boot and the two watchdogs
 # Safe to run again: settings files are only created when missing (an app's own file is
 # never overwritten), API steps skip what's already there, and existing logins are left
-# alone. Your accounts stay manual: the Prowlarr indexer, Dispatcharr's IPTV provider.
-# Usage (as root, from the stack folder): scripts/bootstrap.sh
+# alone. An app's preferences (Sonarr/Radarr/Lidarr quality profiles, custom formats,
+# size limits, naming and media management, Lidarr's delay profiles, Bazarr's language
+# profile, Seerr's libraries and scan times) are applied when the app is first set up
+# and left as they are after that, so what you change in the app stays. (Until they're
+# applied without a problem, config/<app>/.settings-pending marks them as still to do.) --reapply applies them again from .env and templates/, e.g. after changing
+# QUALITIES or MUSIC_QUALITIES in .env. Links between apps (keys, URLs) always follow.
+# Your accounts stay manual: the Prowlarr indexer, Dispatcharr's IPTV provider.
+# Usage (as root, from the stack folder): scripts/bootstrap.sh [--reapply]
 set -uo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib.sh
+REAPPLY=false
+case ${1:-} in
+  --reapply) REAPPLY=true ;;
+  "") ;;
+  *) echo "usage: scripts/bootstrap.sh [--reapply]"; exit 1 ;;
+esac
 T=templates
 PROBLEMS=()
 step()    { echo; echo "--- $* ---"; }
 problem() { echo "PROBLEM: $*"; PROBLEMS+=("$*"); }
 say()     { echo "  $*"; }
+# An app's preferences are applied (APPLY=true) with --reapply or while
+# config/<app>/.settings-pending exists: made when the app is first set up, removed once
+# its step finished without a new problem.
+PROBLEMS_BEFORE=-1
+pending()     { touch "config/$1/.settings-pending"; }
+settings_for() {  # app: sets APPLY and remembers the problem count
+  APPLY=$REAPPLY; [ -e "config/$1/.settings-pending" ] && APPLY=true
+  PROBLEMS_BEFORE=${#PROBLEMS[@]}
+}
+settings_done() {  # app: the step is over; its preferences are done if nothing went wrong
+  [ ${#PROBLEMS[@]} -eq "$PROBLEMS_BEFORE" ] && rm -f "config/$1/.settings-pending"
+  PROBLEMS_BEFORE=-1
+}
 
 # ---------------------------------------------------------------------------------
 step "Checks"
@@ -58,7 +83,7 @@ for cmd in docker jq curl python3 md5sum; do
   have "$cmd" || { echo "$cmd is not installed (see README, Requirements)"; exit 1; }
 done
 missing=()
-for v in PUID PGID DATA_ROOT MOVIES_DIR SERIES_DIR MUSIC_DIR TORRENTS_DIR YOUTUBE_DIR PLAYLISTS_DIR \
+for v in PUID PGID DATA_ROOT MOVIES_DIR SERIES_DIR MUSIC_DIR TORRENTS_DIR MUSIC_IMPORT_DIR PLAYLISTS_DIR \
          ADMIN_USER ADMIN_PASSWORD \
          JELLYFIN_ADMIN_USER JELLYFIN_ADMIN_PASSWORD DISPATCHARR_ADMIN_USER DISPATCHARR_ADMIN_PASSWORD \
          QBIT_USERNAME QBIT_PASSWORD SONARR_API_KEY RADARR_API_KEY LIDARR_API_KEY PROWLARR_API_KEY BAZARR_API_KEY \
@@ -67,19 +92,14 @@ for v in PUID PGID DATA_ROOT MOVIES_DIR SERIES_DIR MUSIC_DIR TORRENTS_DIR YOUTUB
 done
 [ ${#missing[@]} -eq 0 ] || { echo "empty in .env: ${missing[*]} (fill them in; generate-env.sh fills in logins, keys and folders)"; exit 1; }
 
-# Music on or off (COMPOSE_PROFILES in .env). An .env from before the switch existed
-# gets music on, as it had.
-if ! grep -q '^COMPOSE_PROFILES=' .env; then
-  [ -z "$(tail -c1 .env)" ] || echo >> .env
-  printf 'COMPOSE_PROFILES=music\n' >> .env && say "COMPOSE_PROFILES=music added to .env (music stays on; empty it to turn music off)"
-fi
+# Music on or off: COMPOSE_PROFILES in .env.
 if music_on; then MUSIC=true; else MUSIC=false; say "music is off (COMPOSE_PROFILES in .env): its apps and steps are skipped"; fi
 
 ADMIN_USER=$(env_val ADMIN_USER); ADMIN_PASSWORD=$(env_val ADMIN_PASSWORD)
 D_USER=$(env_val DISPATCHARR_ADMIN_USER); D_PASS=$(env_val DISPATCHARR_ADMIN_PASSWORD)
 PUID=$(env_val PUID); PGID=$(env_val PGID)
 media_dirs
-for d in "$MOVIES_DIR" "$SERIES_DIR" "$MUSIC_DIR" "$TORRENTS_DIR" "$YOUTUBE_DIR" "$PLAYLISTS_DIR"; do
+for d in "$MOVIES_DIR" "$SERIES_DIR" "$MUSIC_DIR" "$TORRENTS_DIR" "$MUSIC_IMPORT_DIR" "$PLAYLISTS_DIR"; do
   case $d in "$DATA_ROOT"/?*) ;; *)
     echo "$d isn't inside DATA_ROOT ($DATA_ROOT): the movies, series, music and downloads folders"
     echo "must be subfolders of it. Fix them in .env, or delete those lines and run scripts/generate-env.sh."
@@ -129,12 +149,12 @@ step "Folders"
 # folders are chowned, never what's already in them.
 # Jellyfin mounts the two music folders either way, so they're made (empty) without
 # music too; otherwise Docker would make them, owned by root.
-dirs=("$MOVIES_DIR" "$SERIES_DIR" "$TORRENTS_DIR" "$TORRENTS_DIR/incomplete" "$MUSIC_DIR" "$YOUTUBE_DIR")
+dirs=("$MOVIES_DIR" "$SERIES_DIR" "$TORRENTS_DIR" "$TORRENTS_DIR/incomplete" "$MUSIC_DIR" "$MUSIC_IMPORT_DIR")
 $MUSIC && dirs+=("$TORRENTS_DIR/lidarr-youtube" "$TORRENTS_DIR/slskd" "$TORRENTS_DIR/slskd/.incomplete" \
-  "$YOUTUBE_DIR/Discover Weekly" "$YOUTUBE_DIR/Allstarr" "$PLAYLISTS_DIR")
+  "$MUSIC_IMPORT_DIR/Discover Weekly" "$MUSIC_IMPORT_DIR/Allstarr" "$PLAYLISTS_DIR")
 mkdir -p "${dirs[@]}" && chown "$PUID:$PGID" "${dirs[@]}"
 say "movies $MOVIES_DIR, series $SERIES_DIR, downloads $TORRENTS_DIR (as $MOVIES_PATH, $SERIES_PATH, $TORRENTS_PATH in the apps)"
-! $MUSIC || say "music $MUSIC_DIR (as $MUSIC_PATH), songs saved one by one $YOUTUBE_DIR, playlist CSV drop folder $PLAYLISTS_DIR"
+! $MUSIC || say "music $MUSIC_DIR (as $MUSIC_PATH), songs saved one by one $MUSIC_IMPORT_DIR, playlist CSV drop folder $PLAYLISTS_DIR"
 mkdir -p config/{sonarr,radarr,prowlarr,bazarr/config,qbittorrent/qBittorrent,seerr,dispatcharr} \
          config/jellyfin-cache config/jellyfin/{config,plugins/configurations} \
          "$JELLYFIN_BULK"/{metadata,xtream-library/Movies,xtream-library/Series}
@@ -357,12 +377,6 @@ if $JELLYFIN_OK; then
       problem "could not create Jellyfin library $name"
     fi
   done < <(render $T/jellyfin/libraries.json json | jq -c --argjson music "$MUSIC" '.[] | select($music or .Name != "Music")')
-  # A Music library made before the YouTube folder existed gets it added.
-  if $MUSIC && jf GET /Library/VirtualFolders | jq -e '.[] | select(.Name == "Music")
-       | (.Locations | index("/media/youtube")) == null' >/dev/null; then
-    jf POST /Library/VirtualFolders/Paths '{"Name":"Music","PathInfo":{"Path":"/media/youtube"}}' >/dev/null \
-      && say "added /media/youtube to the Music library" || problem "could not add /media/youtube to Jellyfin's Music library"
-  fi
   [ $created -eq 0 ] || jf POST /Library/Refresh >/dev/null || true
 
   # Library scan daily at 4:30 instead of every 12 h (only while it's Jellyfin's default).
@@ -398,10 +412,11 @@ arr_put() {  # app path json: saves a changed setting, reporting why the app ref
   out=$(ARR_FAIL=$BODYFAIL arr "$1" PUT "$2?forceSave=true" "$3" 2>/dev/null) \
     || { say "$1 says: $(arr_error "$out")"; return 1; }
 }
-arr_login() {  # app: sets the web login, unless it has one
+arr_login() {  # app: sets the web login, unless it has one (a new login: settings pending)
   local host
   host=$(arr "$1" GET config/host) || { problem "$1 API not reachable"; return 1; }
   if [ -n "$(jq -r '.username // empty' <<<"$host")" ]; then say "login already set"; return 0; fi
+  pending "$1"
   jq --arg u "$ADMIN_USER" --arg p "$ADMIN_PASSWORD" '.authenticationMethod = "forms"
       | .authenticationRequired = "enabled" | .username = $u | .password = $p | .passwordConfirmation = $p' <<<"$host" \
     | arr "$1" PUT config/host @- >/dev/null && say "login set ($ADMIN_USER)" || problem "could not set $1's login"
@@ -422,6 +437,8 @@ for app in sonarr radarr; do
   port=$([ $app = sonarr ] && echo 8989 || echo 7878)
   wait_for "http://localhost:$port/ping" 300 || { problem "$app didn't start"; continue; }
   arr_login $app || continue
+  settings_for $app
+  $APPLY || say "its profiles and settings are left as they are (--reapply applies them again)"
   if ! $JELLYFIN_OK; then problem "$app: skipped, Jellyfin isn't set up"; continue; fi
   S=$(render $T/$app/settings.json json) || { problem "$app: template"; continue; }
 
@@ -434,28 +451,33 @@ for app in sonarr radarr; do
 
   arr_add $app downloadclient "$(jq -c .downloadClient <<<"$S")"
   arr_add $app notification "$(jq -c .notification <<<"$S")"
-  # Custom formats follow templates/ every run (a changed pattern reaches existing machines).
+  # Custom formats from templates/: missing ones added; existing ones updated with APPLY.
   formats=$(arr $app GET customformat)
   while IFS= read -r cf; do
     name=$(jq -r .name <<<"$cf")
     id=$(jq -r --arg n "$name" '.[] | select(.name == $n) | .id' <<<"$formats" | head -1)
-    if [ -n "$id" ]; then
+    if [ -n "$id" ] && ! $APPLY; then
+      say "customformat '$name' already there"
+    elif [ -n "$id" ]; then
       arr $app PUT "customformat/$id" "$(jq --argjson id "$id" '.id = $id' <<<"$cf")" >/dev/null         && say "customformat '$name' applied" || problem "$app: could not update customformat '$name'"
     else
       arr_add $app customformat "$cf"
     fi
   done < <(jq -c '.customFormats[]' <<<"$S")
 
-  # Size limits per quality (MB per minute), from templates/. Applied every run.
-  arr $app GET qualitydefinition \
-    | jq --slurpfile want $T/$app/qualitydefinitions.json 'map(. as $d | $want[0][$d.quality.name] as $w
-        | if $w then .minSize = $w.min | .preferredSize = $w.preferred | .maxSize = $w.max else . end)' \
-    | arr $app PUT qualitydefinition/update @- >/dev/null \
-    && say "size limits applied" || problem "$app: could not apply the size limits"
+  # Size limits per quality (MB per minute), from templates/.
+  if $APPLY; then
+    arr $app GET qualitydefinition \
+      | jq --slurpfile want $T/$app/qualitydefinitions.json 'map(. as $d | $want[0][$d.quality.name] as $w
+          | if $w then .minSize = $w.min | .preferredSize = $w.preferred | .maxSize = $w.max else . end)' \
+      | arr $app PUT qualitydefinition/update @- >/dev/null \
+      && say "size limits applied" || problem "$app: could not apply the size limits"
+  fi
 
-  # The PROFILES (QUALITY_PROFILE and QUALITY_PROFILE_4K in .env), rebuilt every run by
+  # The PROFILES (QUALITY_PROFILE and QUALITY_PROFILE_4K in .env), built by
   # scripts/quality-profile.jq: the listed qualities as one group, x265 scored, upgrades
-  # as in templates/. Every other profile is removed, unless something uses it.
+  # as in templates/. A missing one is made; with APPLY, existing ones are rebuilt and
+  # every other profile is removed, unless something uses it.
   if schema=$(arr $app GET qualityprofile/schema) && cfs=$(arr $app GET customformat) \
      && profiles=$(arr $app GET qualityprofile); then
     known=$(jq -c '[.items[] | if .quality then .quality.name else .items[].quality.name end]' <<<"$schema")
@@ -471,14 +493,16 @@ for app in sonarr radarr; do
       body=$(jq --arg name "$name" --argjson q "$q" --argjson x265 "$x265" --argjson cfs "$cfs" \
                --argjson want "$(jq -c .qualityProfile <<<"$S")" -f scripts/quality-profile.jq <<<"$schema")
       id=$(jq -r --arg n "$name" '.[] | select(.name == $n) | .id' <<<"$profiles" | head -1)
-      if [ -n "$id" ]; then
+      if [ -n "$id" ] && ! $APPLY; then
+        say "profile $name already there"; continue
+      elif [ -n "$id" ]; then
         arr $app PUT "qualityprofile/$id" "$(jq --argjson id "$id" '.id = $id' <<<"$body")" >/dev/null
       else
         arr $app POST qualityprofile "$body" >/dev/null
       fi && say "profile $name: $(jq -r 'join(", ")' <<<"$q") as one group, x265 $x265" \
          || problem "$app: could not save profile $name"
     done
-    while IFS=$'\t' read -r id name; do
+    $APPLY && while IFS=$'\t' read -r id name; do
       printf '%s\n' "${keep[@]}" | grep -qxF "$name" && continue
       arr $app DELETE "qualityprofile/$id" >/dev/null 2>&1 \
         && say "removed profile $name" || say "kept profile $name (something uses it)"
@@ -487,11 +511,12 @@ for app in sonarr radarr; do
     problem "$app: could not read its quality profiles"
   fi
 
-  for section in naming mediamanagement downloadclient indexer; do
+  $APPLY && for section in naming mediamanagement downloadclient indexer; do
     jq -s '.[0] * .[1]' <(arr $app GET "config/$section") <(jq ".config.$section" <<<"$S") \
       | arr $app PUT "config/$section" @- >/dev/null \
       && say "$section settings applied" || problem "$app: could not apply $section settings"
   done
+  settings_done $app
 done
 
 # ---------------------------------------------------------------------------------
@@ -507,13 +532,10 @@ if ! $MUSIC; then
 elif ! wait_for http://localhost:8686/ping 300; then
   problem "lidarr didn't start"
 elif arr_login lidarr; then
+  settings_for lidarr
+  $APPLY || say "its profile and settings are left as they are (--reapply applies them again)"
   if S=$(render $T/lidarr/settings.json json); then
     want=$(env_val MUSIC_QUALITY_PROFILE); want=${want:-Music}
-    # The old default (256-320 as one tier) becomes the new one: 320 first, then down.
-    if [ "$(env_val MUSIC_QUALITIES)" = "MP3-320/MP3-VBR-V0/AAC-320/MP3-256/MP3-VBR-V2/AAC-256,MP3-224/MP3-192/AAC-192,AAC-VBR" ]; then
-      sed -i 's|^MUSIC_QUALITIES=.*|MUSIC_QUALITIES=MP3-320/AAC-320,MP3-VBR-V0,MP3-256/AAC-256,MP3-VBR-V2/MP3-224,MP3-192/AAC-192,AAC-VBR,MP3-160/MP3-128|' .env \
-        && say "MUSIC_QUALITIES in .env: the new default, 320 first, then down"
-    fi
     # MUSIC_QUALITIES builds that profile, rebuilt every run: tiers best first, separated
     # by commas, qualities sharing a tier by /. Empty: use the profile as it is in Lidarr.
     tiers=$(jq -cn --arg q "$(env_val MUSIC_QUALITIES)" '$q | split(",")
@@ -527,7 +549,9 @@ elif arr_login lidarr; then
       else
         body=$(jq --arg name "$want" --argjson tiers "$tiers" -f scripts/music-profile.jq <<<"$schema")
         id=$(jq -r --arg n "$want" '.[] | select(.name == $n) | .id' <<<"$profiles" | head -1)
-        if [ -n "$id" ]; then
+        if [ -n "$id" ] && ! $APPLY; then
+          say "profile $want already there"
+        elif [ -n "$id" ]; then
           arr lidarr PUT "qualityprofile/$id" "$(jq --argjson id "$id" '.id = $id' <<<"$body")" >/dev/null
         else
           arr lidarr POST qualityprofile "$body" >/dev/null
@@ -547,7 +571,7 @@ elif arr_login lidarr; then
         | arr lidarr POST rootfolder @- >/dev/null \
         && say "added root folder $MUSIC_PATH (quality profile $want)" \
         || problem "lidarr: could not add root folder $MUSIC_PATH"
-    elif [ "$(jq -r .defaultQualityProfileId <<<"$root")" != "$qp" ]; then
+    elif $APPLY && [ "$(jq -r .defaultQualityProfileId <<<"$root")" != "$qp" ]; then
       jq --argjson qp "$qp" '.defaultQualityProfileId = $qp' <<<"$root" \
         | arr lidarr PUT "rootfolder/$(jq -r .id <<<"$root")" @- >/dev/null \
         && say "new artists now get quality profile $want" || problem "lidarr: could not set the root folder's profile"
@@ -579,8 +603,10 @@ elif arr_login lidarr; then
     fi
     if tubifarry; then
       # Lidarr adds a plugin's new protocol to delay profiles as not allowed; allow
-      # YouTube, after torrents.
-      while IFS= read -r dp; do
+      # YouTube, after torrents: when its indexer is new, or with APPLY.
+      yt_new=false
+      arr lidarr GET indexer | jq -e 'any(.[]; .name == "YouTube")' >/dev/null || yt_new=true
+      { $APPLY || $yt_new; } && while IFS= read -r dp; do
         new=$(jq -c '.items |= (if any(.[]; .protocol == "YoutubeDownloadProtocol")
               then map(if .protocol == "YoutubeDownloadProtocol" then .allowed = true else . end)
               else . + [{name: "Youtube", protocol: "YoutubeDownloadProtocol", allowed: true, delay: 0}] end)' <<<"$dp")
@@ -616,7 +642,9 @@ elif arr_login lidarr; then
       # the indexer Lidarr prefers, so its FLAC/320 copies win over torrents and YouTube
       # at equal quality.
       if [ -n "$SOULSEEK_USER" ] && [ -n "$SLSKD_API_KEY" ]; then
-        while IFS= read -r dp; do
+        sk_new=false
+        arr lidarr GET indexer | jq -e 'any(.[]; .name == "Soulseek")' >/dev/null || sk_new=true
+        { $APPLY || $sk_new; } && while IFS= read -r dp; do
           new=$(jq -c '.items |= ([(map(select(.protocol == "SoulseekDownloadProtocol"))[0]
                     // {name: "Soulseek", protocol: "SoulseekDownloadProtocol", delay: 0}) + {allowed: true}]
                   + map(select(.protocol != "SoulseekDownloadProtocol")))' <<<"$dp")
@@ -637,7 +665,7 @@ elif arr_login lidarr; then
         [ -n "$sk" ] && arr_add lidarr downloadclient "$sk" || problem "lidarr: Tubifarry's Soulseek download client isn't in its list"
       fi
     fi
-    for section in naming mediamanagement downloadclient; do
+    $APPLY && for section in naming mediamanagement downloadclient; do
       jq -s '.[0] * .[1]' <(arr lidarr GET "config/$section") <(jq ".config.$section" <<<"$S") \
         | arr lidarr PUT "config/$section" @- >/dev/null \
         && say "$section settings applied" || problem "lidarr: could not apply $section settings"
@@ -645,6 +673,7 @@ elif arr_login lidarr; then
   else
     problem "lidarr: template"
   fi
+  settings_done lidarr
 fi
 
 # ---------------------------------------------------------------------------------
@@ -702,16 +731,13 @@ else
   file_set "$EXPLO_ENV" API_KEY "$(jf_key Explo)"
   file_set "$EXPLO_ENV" LISTENBRAINZ_USER "$LB_USER"
   file_set "$EXPLO_ENV" LISTENBRAINZ_USER_TOKEN "$LB_TOKEN"
-  # 25 songs a week instead of ListenBrainz's ~50 (the patch's MAX_TRACKS; 0 = all).
-  # Set once, so a number you change in the file stays.
-  grep -q '^MAX_TRACKS=' "$EXPLO_ENV" || file_set "$EXPLO_ENV" MAX_TRACKS 25
 
   # Everyone else with a ListenBrainz token in the plugin (Dashboard -> Plugins ->
   # ListenBrainz, "Enable submitting listens" ticked) gets their own Discover Weekly
   # from this same Explo: a settings file each in config/explo/config/users/, run by
   # Explo's scheduler from a USER_<NAME>_SCHEDULE/_FLAGS pair in its settings file, an
   # hour apart on Tuesday so YouTube doesn't get them all at once, with their songs in
-  # YOUTUBE_DIR/Discover Weekly/<their Jellyfin name>. Someone whose token is gone is
+  # MUSIC_IMPORT_DIR/Discover Weekly/<their Jellyfin name>. Someone whose token is gone is
   # taken off the schedule (their folder and settings file stay).
   EXPLO_USERS=config/explo/config/users
   mkdir -p "$EXPLO_USERS" && chown "$PUID:$PGID" config/explo/config "$EXPLO_USERS"
@@ -742,7 +768,7 @@ else
       file_set "$ucfg" DOWNLOAD_DIR "/data/$name/"
       # Its own playlist cache (and covers), apart from the web page's
       file_set "$ucfg" WEB_DATA_PATH "/opt/explo/config/users/$low/"
-      mkdir -p "$YOUTUBE_DIR/Discover Weekly/$name" && chown "$PUID:$PGID" "$YOUTUBE_DIR/Discover Weekly/$name"
+      mkdir -p "$MUSIC_IMPORT_DIR/Discover Weekly/$name" && chown "$PUID:$PGID" "$MUSIC_IMPORT_DIR/Discover Weekly/$name"
       file_set "$EXPLO_ENV" "${job}_SCHEDULE" "15 $hour * * 2"
       file_set "$EXPLO_ENV" "${job}_FLAGS" "--playlist=weekly-exploration --clean-downloads --config /opt/explo/config/users/$low.env"
       jobs+=("$job")
@@ -786,7 +812,7 @@ else
   # Apps search inside the library you picked; Allstarr only adds songs you don't have
   # when that library is this one (it doesn't use its own auto-detection there).
   file_set "$ALLSTARR_ENV" JELLYFIN_LIBRARY_ID "$(lib_id Music)"
-  # Its kept folder as Jellyfin sees it (YOUTUBE_DIR is /media/youtube there): a song
+  # Its kept folder as Jellyfin sees it (MUSIC_IMPORT_DIR is /media/youtube there): a song
   # added to a playlist has Jellyfin look at just that folder, so it's in within seconds.
   file_set "$ALLSTARR_ENV" JELLYFIN_KEPT_PATH /media/youtube/Allstarr
   # A song you don't have that you add to a playlist or favourite comes from Lidarr
@@ -802,8 +828,6 @@ else
   if [ -n "$DEEZER_ARL" ]; then
     file_set "$ALLSTARR_ENV" DEEZER_ARL "$DEEZER_ARL"
     file_set "$ALLSTARR_ENV" MUSIC_SERVICE Deezer
-    # Without it Allstarr wants FLAC; files made before this line came with no value.
-    grep -q '^DEEZER_QUALITY=' "$ALLSTARR_ENV" || file_set "$ALLSTARR_ENV" DEEZER_QUALITY MP3_320
   fi
   say "Allstarr's source: $(grep -m1 '^MUSIC_SERVICE=' "$ALLSTARR_ENV" | cut -d= -f2-)"
   # Plays of songs you don't have ([D]) never reach Jellyfin, so its ListenBrainz plugin
@@ -826,11 +850,12 @@ fi
 # ---------------------------------------------------------------------------------
 step "Prowlarr"
 if wait_for http://localhost:9696/ping 300; then
-  arr_login prowlarr
+  arr_login prowlarr && settings_for prowlarr
   apps=$(render $T/prowlarr/applications.json json) || problem "prowlarr: template"
   while IFS= read -r a; do arr_add prowlarr applications "$a"; done \
     < <(jq -c --argjson music "$MUSIC" '.[] | select($music or .name != "Lidarr")' <<<"${apps:-[]}")
   say "add your indexer by hand (Indexers -> Add); it syncs to Sonarr, Radarr$($MUSIC && echo " and Lidarr")"
+  settings_done prowlarr   # it has no preferences here; this just clears the marker
 else
   problem "prowlarr didn't start"
 fi
@@ -841,7 +866,7 @@ BYAML=config/bazarr/config/config.yaml
 if [ ! -e "$BYAML" ]; then
   if $JELLYFIN_OK; then
     BAZARR_PASSWORD_MD5=$(printf '%s' "$ADMIN_PASSWORD" | md5sum | cut -d' ' -f1)   # how Bazarr stores it
-    seed $T/bazarr/config.yaml "$BYAML" yaml
+    seed $T/bazarr/config.yaml "$BYAML" yaml && pending bazarr
     # OpenSubtitles.com only works with an account: without one, leave it off.
     [ -n "$(env_val OPENSUBTITLES_USERNAME)" ] && [ -n "$(env_val OPENSUBTITLES_PASSWORD)" ]       || sed -i '/^  - opensubtitlescom$/d' "$BYAML"
     chown -R "$PUID:$PGID" config/bazarr
@@ -850,12 +875,14 @@ if [ ! -e "$BYAML" ]; then
     problem "bazarr: skipped, Jellyfin isn't set up"
   fi
 fi
-if [ -e "$BYAML" ] && wait_for http://localhost:6767/ 300; then
+settings_for bazarr
+if [ -e "$BYAML" ] && $APPLY && wait_for http://localhost:6767/ 300; then
   sleep 5
   curl -fsS -H "X-API-KEY: $(env_val BAZARR_API_KEY)" --data-urlencode "languages-enabled=en" \
     --data-urlencode "languages-profiles=$(jq -c . $T/bazarr/languages-profiles.json)" \
     http://localhost:6767/api/system/settings >/dev/null \
     && say "English language profile set" || problem "bazarr: could not set the language profile"
+  settings_done bazarr
 fi
 
 # ---------------------------------------------------------------------------------
@@ -872,6 +899,7 @@ elif ! $JELLYFIN_OK; then
   problem "seerr: skipped, Jellyfin isn't set up"
 else
   if [ "$(curl -fsS "$SAPI/settings/public" | jq -r .mediaServerType)" != 2 ]; then
+    pending seerr
     # Signing in with the Jellyfin admin makes it Seerr's admin and links Jellyfin.
     email=$(env_val SEERR_ADMIN_EMAIL); email=${email:-$(env_val JELLYFIN_ADMIN_USER)}
     jq -n --arg u "$(env_val JELLYFIN_ADMIN_USER)" --arg p "$(env_val JELLYFIN_ADMIN_PASSWORD)" --arg e "$email" \
@@ -879,8 +907,9 @@ else
       | curl -fsS -H 'Content-Type: application/json' -d @- "$SAPI/auth/jellyfin" >/dev/null \
       && say "linked Jellyfin, admin $(env_val JELLYFIN_ADMIN_USER)" || problem "Seerr's Jellyfin sign-in failed"
   fi
+  settings_for seerr
   seerr POST /settings/jellyfin/library/sync >/dev/null || true
-  seerr GET /settings/jellyfin/library | jq -r '.[] | select(.enabled | not) | .id' | while read -r lib; do
+  $APPLY && seerr GET /settings/jellyfin/library | jq -r '.[] | select(.enabled | not) | .id' | while read -r lib; do
     seerr PUT "/settings/jellyfin/library/$lib" '{"enabled":true}' >/dev/null && say "enabled library $lib"
   done
   for app in radarr sonarr; do
@@ -893,10 +922,13 @@ else
     [ -z "$pid" ] || want=$(jq --argjson id "$pid" '.activeProfileId = $id' <<<"$want")
     seerr POST "/settings/$app" "$want" >/dev/null && say "linked $app" || problem "seerr: could not link $app"
   done
-  seerr POST /settings/jobs/jellyfin-recently-added-scan/schedule '{"schedule":"0 * * * * *"}' >/dev/null || problem "seerr: could not set the recently-added scan schedule"
-  seerr POST /settings/jobs/jellyfin-full-scan/schedule '{"schedule":"0 0 6 * * *"}' >/dev/null \
-    && say "full library scan every day at 6:00" || problem "seerr: could not set the scan schedule"
+  if $APPLY; then
+    seerr POST /settings/jobs/jellyfin-recently-added-scan/schedule '{"schedule":"0 * * * * *"}' >/dev/null || problem "seerr: could not set the recently-added scan schedule"
+    seerr POST /settings/jobs/jellyfin-full-scan/schedule '{"schedule":"0 0 6 * * *"}' >/dev/null \
+      && say "full library scan every day at 6:00" || problem "seerr: could not set the scan schedule"
+  fi
   seerr POST /settings/initialize >/dev/null || problem "seerr: could not finish setup"
+  settings_done seerr
 fi
 
 # ---------------------------------------------------------------------------------

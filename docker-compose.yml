@@ -142,7 +142,7 @@ services:
     restart: unless-stopped
 
   # yt-dlp with a web page: paste a YouTube / YouTube Music link (song, album, playlist),
-  # pick Audio, and it lands in YOUTUBE_DIR, sorted Artist/Album/, which is part of
+  # pick Audio, and it lands in MUSIC_IMPORT_DIR, sorted Artist/Album/, which is part of
   # Jellyfin's Music library. For what Deezer doesn't have (YouTube-only remixes, live
   # versions, covers); anything else is easier through Allstarr. Not behind the VPN on purpose: YouTube asks VPN
   # addresses to "sign in to confirm you're not a bot". To use the VPN anyway, add
@@ -163,16 +163,16 @@ services:
       - OUTPUT_TEMPLATE_CHANNEL=%(artist,uploader)s/%(album,playlist_title|Singles)s/%(track,title)s.%(ext)s
     volumes:
       - ./config/metube:/state
-      - ${YOUTUBE_DIR:-/mnt/storage/youtube}:/downloads
+      - ${MUSIC_IMPORT_DIR:-/mnt/storage/music-imports}:/downloads
     ports:
       - 8081:8081
     restart: unless-stopped
 
   # Playlist CSVs -> Jellyfin playlists: drop a YouTube Music playlist's CSV from Google
   # Takeout, or a Spotify one from Exportify, in PLAYLISTS_DIR; its songs are saved one
-  # by one, from Deezer through Allstarr when DEEZER_ARL is set (into YOUTUBE_DIR/Allstarr,
+  # by one, from Deezer through Allstarr when DEEZER_ARL is set (into MUSIC_IMPORT_DIR/Allstarr,
   # like a song kept from Finamp, but never through Lidarr, which would fetch whole
-  # albums), else from YouTube Music (into YOUTUBE_DIR), and a Jellyfin playlist with its
+  # albums), else from YouTube Music (into MUSIC_IMPORT_DIR), and a Jellyfin playlist with its
   # name is made (see scripts/playlist-import.py and README, Music).
   # Uses MeTube's image for its yt-dlp, FFmpeg and YouTube token helper.
   playlist-import:
@@ -196,14 +196,14 @@ services:
       - ./scripts/playlist-import.py:/playlist-import.py:ro
       - ./config/playlist-import:/state
       - ${PLAYLISTS_DIR:-/mnt/storage/playlists}:/playlists
-      - ${YOUTUBE_DIR:-/mnt/storage/youtube}:/media/youtube
+      - ${MUSIC_IMPORT_DIR:-/mnt/storage/music-imports}:/media/youtube
     healthcheck:
       disable: true
     restart: unless-stopped
 
   # Explo: a weekly "Discover Weekly". Every Tuesday it takes your ListenBrainz Weekly
   # Exploration (the first 25 of its ~50 songs picked from what you play in Jellyfin),
-  # downloads them from YouTube into YOUTUBE_DIR/Discover Weekly, deleting last week's
+  # downloads them from YouTube into MUSIC_IMPORT_DIR/Discover Weekly, deleting last week's
   # first, and makes a Jellyfin playlist of them. Keep a song you like by adding its
   # album in Lidarr. Everyone else with a token in Jellyfin's ListenBrainz plugin gets
   # their own, from this same container, into Discover Weekly/<their name> (bootstrap.sh
@@ -235,7 +235,7 @@ services:
     volumes:
       - ./config/explo/.env:/opt/explo/.env
       - ./config/explo/config:/opt/explo/config
-      - ${YOUTUBE_DIR:-/mnt/storage/youtube}/Discover Weekly:/data
+      - ${MUSIC_IMPORT_DIR:-/mnt/storage/music-imports}/Discover Weekly:/data
     ports:
       - 7288:7288
     restart: unless-stopped
@@ -245,7 +245,7 @@ services:
   # songs you don't have to the search results, from Tidal through SquidWTF's public
   # servers (no account). Playing one downloads it into a 24-hour cache; adding it to a
   # playlist (or favouriting it, ♥) keeps it: Lidarr gets its album into MUSIC_DIR, and
-  # only when Lidarr can't is Allstarr's own copy kept, in YOUTUBE_DIR/Allstarr. Both
+  # only when Lidarr can't is Allstarr's own copy kept, in MUSIC_IMPORT_DIR/Allstarr. Both
   # are in the Music library. Settings:
   # config/allstarr/.env (bootstrap.sh fills in the Jellyfin link every run); its web
   # page, port 5275 with your Jellyfin admin login, edits the same file. Outside the
@@ -272,7 +272,7 @@ services:
       - ./config/allstarr/.env:/app/.env
       - ./config/allstarr/cache:/app/cache
       - ./config/allstarr/downloads:/app/downloads
-      - ${YOUTUBE_DIR:-/mnt/storage/youtube}/Allstarr:/app/downloads/kept
+      - ${MUSIC_IMPORT_DIR:-/mnt/storage/music-imports}/Allstarr:/app/downloads/kept
     ports:
       - 5274:8080          # for Finamp / Feishin
       - 5275:5275          # its settings page
@@ -340,7 +340,7 @@ services:
       - ${MOVIES_DIR:-/mnt/storage/Movies}:/media/movies
       - ${SERIES_DIR:-/mnt/storage/Series}:/media/tvshows
       - ${MUSIC_DIR:-/mnt/storage/Music}:/media/music
-      - ${YOUTUBE_DIR:-/mnt/storage/youtube}:/media/youtube
+      - ${MUSIC_IMPORT_DIR:-/mnt/storage/music-imports}:/media/youtube
     # An Intel or AMD GPU (/dev/dri) is added by docker-compose.override.yml, which
     # bootstrap.sh writes on machines that have one.
     restart: unless-stopped
