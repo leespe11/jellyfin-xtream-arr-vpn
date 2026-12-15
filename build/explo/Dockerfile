@@ -1,6 +1,9 @@
 # Explo with explo.patch: replacing last week's playlist only looks among that Jellyfin
 # user's own playlists (otherwise one person's Explo can delete another's Discover
-# Weekly, as they all have the same name), and MAX_TRACKS keeps the first N songs.
+# Weekly, as they all have the same name), MAX_TRACKS keeps the first N songs, and a
+# song already in Jellyfin is only looked for among the Music library's songs, with an
+# empty artist or album no longer counting as a match (a TV episode with the song's
+# title was put in the playlist in place of the song).
 # Built by docker compose (bootstrap.sh) from Explo's source at EXPLO_VERSION; only the
 # explo program is rebuilt, the rest is the published image of that version.
 ARG EXPLO_VERSION=v1.2.0

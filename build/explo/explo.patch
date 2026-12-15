@@ -1,8 +1,48 @@
+diff --git a/src/client/client.go b/src/client/client.go
+index c666e90..46f97bf 100644
+--- a/src/client/client.go
++++ b/src/client/client.go
+@@ -298,18 +298,18 @@ func rankResult(track NormalisedTrack, r SearchResult) int {
+ 	}
+ 	if strings.EqualFold(track.Album, r.Album) {
+ 		score += 20
+-	} else if util.ContainsFold(track.Album, r.Album) || util.ContainsFold(r.Album, track.Album) {
++	} else if track.Album != "" && r.Album != "" && (util.ContainsFold(track.Album, r.Album) || util.ContainsFold(r.Album, track.Album)) {
+ 		score += 15
+ 	}
+ 	if strings.EqualFold(track.MainArtist, r.Artist) || (len(r.Artists) > 0 && strings.EqualFold(r.Artists[0], track.MainArtist)) {
+ 		score += 30
+-	} else if (util.ContainsFold(track.MainArtist, r.Artist) || util.ContainsFold(r.Artist, track.MainArtist)) || (len(r.Artists) > 0 && util.ContainsFold(r.Artists[0], track.MainArtist)) {
++	} else if track.MainArtist != "" && ((r.Artist != "" && (util.ContainsFold(track.MainArtist, r.Artist) || util.ContainsFold(r.Artist, track.MainArtist))) || (len(r.Artists) > 0 && r.Artists[0] != "" && util.ContainsFold(r.Artists[0], track.MainArtist))) {
+ 		score += 15
+ 	}
+ 
+ 	resultFile := filepath.Base(r.Path)
+ 
+-	if track.File != "" && strings.EqualFold(track.File, resultFile) {
++	if track.File != "" && track.File != "." && r.Path != "" && strings.EqualFold(track.File, resultFile) {
+ 		score += 50
+ 	}
+ 	durationSet := track.Duration != 0 && r.Duration != 0
 diff --git a/src/client/jellyfin.go b/src/client/jellyfin.go
-index ab4100c..7827333 100644
+index ab4100c..8646173 100644
 --- a/src/client/jellyfin.go
 +++ b/src/client/jellyfin.go
-@@ -200,6 +200,13 @@ func (c *Jellyfin) SearchSongs(tracks []*models.Track) error {
+@@ -153,7 +153,12 @@ func (c *Jellyfin) CheckRefreshState() bool {
+ func (c *Jellyfin) SearchSongs(tracks []*models.Track) error {
+ 	for _, track := range tracks {
+ 		searchQuery := util.CleanSearchTitle(track.CleanTitle)
+-		reqParam := fmt.Sprintf("/Items?IncludeMediaTypes=Audio&SearchTerm=%s&Recursive=true&Fields=Path,ProviderIDs", url.QueryEscape(searchQuery))
++		reqParam := fmt.Sprintf("/Items?IncludeMediaTypes=Audio&IncludeItemTypes=Audio&SearchTerm=%s&Recursive=true&Fields=Path,ProviderIDs", url.QueryEscape(searchQuery))
++		// Only songs in the music library (LIBRARY_NAME): otherwise a TV episode or a
++		// video with the same title can be taken for the song.
++		if c.LibraryID != "" {
++			reqParam += "&ParentId=" + url.QueryEscape(c.LibraryID)
++		}
+ 
+ 		body, err := c.HttpClient.MakeRequest("GET", c.Cfg.URL+reqParam, nil, c.Cfg.Creds.Headers)
+ 		if err != nil {
+@@ -200,6 +205,13 @@ func (c *Jellyfin) SearchSongs(tracks []*models.Track) error {
  
  func (c *Jellyfin) SearchPlaylist() error {
  	queryParams := fmt.Sprintf("/Search/Hints?IncludeItemTypes=Playlist&SearchTerm=%s", url.QueryEscape(c.Cfg.PlaylistName))
