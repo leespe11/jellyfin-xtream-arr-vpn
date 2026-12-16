@@ -1,8 +1,53 @@
 diff --git a/src/client/client.go b/src/client/client.go
-index c666e90..46f97bf 100644
+index c666e90..fbe75d2 100644
 --- a/src/client/client.go
 +++ b/src/client/client.go
-@@ -298,18 +298,18 @@ func rankResult(track NormalisedTrack, r SearchResult) int {
+@@ -7,6 +7,7 @@ import (
+ 	"log/slog"
+ 	"net/http"
+ 	"os"
++	"path"
+ 	"path/filepath"
+ 	"time"
+ 	"strings"
+@@ -253,6 +254,26 @@ func (c *Client) DeletePlaylist() error {
+ 	return nil
+ }
+ 
++// Files this run deleted (folder/file, lower case): the music system still lists them
++// until its next scan, so they are no match for a song (see DeleteSongs).
++var deletedFiles = map[string]bool{}
++
++func SetDeletedFiles(names []string) {
++	deletedFiles = map[string]bool{}
++	for _, n := range names {
++		deletedFiles[strings.ToLower(n)] = true
++	}
++}
++
++func isDeletedFile(p string) bool {
++	if len(deletedFiles) == 0 || p == "" {
++		return false
++	}
++	p = strings.ReplaceAll(p, "\\", "/")
++	file := path.Base(p)
++	return deletedFiles[strings.ToLower(path.Base(path.Dir(p))+"/"+file)]
++}
++
+ func BestMatch(track *models.Track, results []SearchResult, minScore int) (SearchResult, bool) {
+ 	bestScore := -1
+ 	var best SearchResult
+@@ -266,6 +287,9 @@ func BestMatch(track *models.Track, results []SearchResult, minScore int) (Searc
+ 		MBReleaseTrackID: track.MusicBrainzReleaseTrackID}
+ 
+ 	for _, r := range results {
++		if isDeletedFile(r.Path) {
++			continue
++		}
+ 		score := rankResult(nmTrack, r)
+ 		if score > bestScore {
+ 			bestScore = score
+@@ -298,18 +322,18 @@ func rankResult(track NormalisedTrack, r SearchResult) int {
  	}
  	if strings.EqualFold(track.Album, r.Album) {
  		score += 20
@@ -25,10 +70,74 @@ index c666e90..46f97bf 100644
  	}
  	durationSet := track.Duration != 0 && r.Duration != 0
 diff --git a/src/client/jellyfin.go b/src/client/jellyfin.go
-index ab4100c..8646173 100644
+index ab4100c..b75eae2 100644
 --- a/src/client/jellyfin.go
 +++ b/src/client/jellyfin.go
-@@ -153,7 +153,12 @@ func (c *Jellyfin) CheckRefreshState() bool {
+@@ -7,6 +7,7 @@ import (
+ 	"net/url"
+ 	"strings"
+ 	"log/slog"
++	"time"
+ 
+ 	"explo/src/config"
+ 	"explo/src/models"
+@@ -138,7 +139,9 @@ func (c *Jellyfin) AddLibrary() error {
+ }
+ 
+ func (c *Jellyfin) RefreshLibrary() error {
+-	reqParam := fmt.Sprintf("/Items/%s/Refresh?metadataRefreshMode=FullRefresh&Recursive=true", c.LibraryID)
++	// A scan for new and removed files (new ones are read in full), not FullRefresh: that
++	// re-reads every song in the library, and on a large one took longer than Explo waited.
++	reqParam := fmt.Sprintf("/Items/%s/Refresh?metadataRefreshMode=Default&imageRefreshMode=Default&Recursive=true", c.LibraryID)
+ 
+ 	if _, err := c.HttpClient.MakeRequest("POST", c.Cfg.URL+reqParam, nil, c.Cfg.Creds.Headers); err != nil {
+ 		return err
+@@ -146,14 +149,56 @@ func (c *Jellyfin) RefreshLibrary() error {
+ 	return nil
+ }
+ 
++// Waits for the library scan RefreshLibrary started to finish, as Jellyfin reports it
++// (RefreshStatus of the library), so the new songs have been read before they are
++// looked for: after a fixed wait they could still be untagged, named after the file.
++// false (Explo then waits SLEEP minutes) if the state can't be read.
+ func (c *Jellyfin) CheckRefreshState() bool {
+-	return false
++	status := func() (string, bool) {
++		body, err := c.HttpClient.MakeRequest("GET", c.Cfg.URL+"/Library/VirtualFolders", nil, c.Cfg.Creds.Headers)
++		if err != nil {
++			return "", false
++		}
++		var paths Paths
++		if err = util.ParseResp(body, &paths); err != nil {
++			return "", false
++		}
++		for _, p := range paths {
++			if p.ItemID == c.LibraryID {
++				return p.RefreshStatus, true
++			}
++		}
++		return "", false
++	}
++	start := time.Now()
++	seen := false
++	for time.Since(start) < 2*time.Hour {
++		s, ok := status()
++		if !ok {
++			return false
++		}
++		if s == "Active" {
++			seen = true
++		} else if seen || time.Since(start) > 30*time.Second { // done, or over before it was seen
++			slog.Info("library scan finished", "system", "jellyfin", "took", time.Since(start).Round(time.Second).String())
++			time.Sleep(5 * time.Second) // songs read at the very end are saved just after
++			return true
++		}
++		time.Sleep(3 * time.Second)
++	}
++	slog.Warn("library scan still running after 2 hours, going on", "system", "jellyfin")
++	return true
+ }
+ 
  func (c *Jellyfin) SearchSongs(tracks []*models.Track) error {
  	for _, track := range tracks {
  		searchQuery := util.CleanSearchTitle(track.CleanTitle)
@@ -42,7 +151,7 @@ index ab4100c..8646173 100644
  
  		body, err := c.HttpClient.MakeRequest("GET", c.Cfg.URL+reqParam, nil, c.Cfg.Creds.Headers)
  		if err != nil {
-@@ -200,6 +205,13 @@ func (c *Jellyfin) SearchSongs(tracks []*models.Track) error {
+@@ -200,6 +245,13 @@ func (c *Jellyfin) SearchSongs(tracks []*models.Track) error {
  
  func (c *Jellyfin) SearchPlaylist() error {
  	queryParams := fmt.Sprintf("/Search/Hints?IncludeItemTypes=Playlist&SearchTerm=%s", url.QueryEscape(c.Cfg.PlaylistName))
@@ -57,10 +166,34 @@ index ab4100c..8646173 100644
  	if err != nil {
  		return err
 diff --git a/src/config/config.go b/src/config/config.go
-index 2205cdc..b9b5e4f 100644
+index 2205cdc..3f71bae 100644
 --- a/src/config/config.go
 +++ b/src/config/config.go
-@@ -182,6 +182,7 @@ type LidarrMon struct {
+@@ -98,6 +98,7 @@ type DownloadConfig struct {
+ 	PathTemplate	  string   `env:"PATH_TEMPLATE"`
+ 	Youtube           Youtube
+ 	YoutubeMusic      YoutubeMusic
++	Deezer            Deezer
+ 	Slskd             Slskd
+ 	Lidarr            Lidarr
+ 	ExcludeLocal      bool
+@@ -129,6 +130,15 @@ type Youtube struct {
+ 	PathTemplate  string `env:"PATH_TEMPLATE"`
+ }
+ 
++// DOWNLOAD_SERVICES=deezer: found on Deezer's public API, downloaded through Allstarr
++// (which needs a Deezer account); API_KEY, the Jellyfin key, is the login for Allstarr.
++type Deezer struct {
++	AllstarrURL string `env:"ALLSTARR_URL" env-default:"http://allstarr:8080"`
++	API         string `env:"DEEZER_API" env-default:"https://api.deezer.com"`
++	APIKey      string `env:"API_KEY"`
++	Filters     Filters
++}
++
+ type YoutubeMusic struct {
+ 	FfmpegPath string `env:"FFMPEG_PATH"`
+ 	YtdlpPath  string `env:"YTDLP_PATH"`
+@@ -182,6 +192,7 @@ type LidarrMon struct {
  type DiscoveryConfig struct {
  	Discovery       string   `env:"DISCOVERY_SERVICE" env-default:"listenbrainz"`
  	ArtistBlacklist []string `env:"ARTIST_BLACKLIST"`
@@ -68,11 +201,318 @@ index 2205cdc..b9b5e4f 100644
  	Listenbrainz    Listenbrainz
  }
  type Listenbrainz struct {
+diff --git a/src/downloader/deezer.go b/src/downloader/deezer.go
+new file mode 100644
+index 0000000..6dce8e6
+--- /dev/null
++++ b/src/downloader/deezer.go
+@@ -0,0 +1,245 @@
++package downloader
++
++import (
++	"encoding/json"
++	"fmt"
++	"io"
++	"log/slog"
++	"net/http"
++	"net/url"
++	"os"
++	"path/filepath"
++	"strings"
++	"time"
++
++	cfg "explo/src/config"
++	"explo/src/models"
++	"explo/src/util"
++)
++
++// Deezer (DOWNLOAD_SERVICES=deezer): the song is found on Deezer's public API, by its
++// ISRC (from MusicBrainz, the exact recording) or else by artist, title and length, and
++// Allstarr (with its Deezer account) downloads it, tags it in full (album artist, year,
++// genre, track number, cover) and hands over the file, which is saved here like a
++// YouTube download (so --clean-downloads deletes it the next week). Allstarr keeps
++// nothing: the file only passes through its 24-hour cache.
++type Deezer struct {
++	DownloadDir string
++	Cfg         cfg.Deezer
++	api         *http.Client
++	files       *http.Client
++}
++
++func NewDeezer(c cfg.Deezer, downloadDir string) *Deezer {
++	return &Deezer{
++		DownloadDir: downloadDir,
++		Cfg:         c,
++		api:         &http.Client{Timeout: 30 * time.Second},
++		// Allstarr downloads the whole song from Deezer before it answers
++		files: &http.Client{Timeout: 10 * time.Minute},
++	}
++}
++
++type deezerTrack struct {
++	ID       int64  `json:"id"`
++	Title    string `json:"title"`
++	Readable *bool  `json:"readable"`
++	Duration int    `json:"duration"`
++	Artist   struct {
++		Name string `json:"name"`
++	} `json:"artist"`
++	Album struct {
++		Title string `json:"title"`
++	} `json:"album"`
++	Error *struct {
++		Code    int    `json:"code"`
++		Message string `json:"message"`
++	} `json:"error"`
++}
++
++type deezerSearch struct {
++	Data  []deezerTrack `json:"data"`
++	Error *struct {
++		Code    int    `json:"code"`
++		Message string `json:"message"`
++	} `json:"error"`
++}
++
++// GET on Deezer's public API; waits once when it says it's too busy (code 4).
++func (c *Deezer) get(path string, out any) error {
++	for try := 0; ; try++ {
++		resp, err := c.api.Get(strings.TrimRight(c.Cfg.API, "/") + path)
++		if err != nil {
++			return err
++		}
++		body, err := io.ReadAll(resp.Body)
++		_ = resp.Body.Close()
++		if err != nil {
++			return err
++		}
++		if resp.StatusCode != http.StatusOK {
++			return fmt.Errorf("deezer api: %s", resp.Status)
++		}
++		var e struct {
++			Error *struct {
++				Code int `json:"code"`
++			} `json:"error"`
++		}
++		if json.Unmarshal(body, &e) == nil && e.Error != nil && e.Error.Code == 4 && try == 0 {
++			time.Sleep(5 * time.Second)
++			continue
++		}
++		return json.Unmarshal(body, out)
++	}
++}
++
++func deezerSameArtist(want, got string) bool {
++	w, g := util.AlnumOnly(strings.ToLower(want)), util.AlnumOnly(strings.ToLower(got))
++	return w != "" && g != "" && (w == g || strings.Contains(g, w) || strings.Contains(w, g))
++}
++
++// Words that make another version of a song: a title with one of them only counts when
++// the wanted title has it too.
++var deezerVersionWords = []string{"acoustic", "live", "remix", "mix", "edit", "version", "instrumental",
++	"karaoke", "cover", "demo", "unplugged", "orchestral", "piano", "slowed", "sped", "reverb", "remaster",
++	"from the series", "from the film", "from the movie", "ft.", "feat", "with "}
++
++// 2: the same title (feat. and remaster tails aside); 1: one title contains the other and
++// the rest names no other version; 0: not the same song.
++func deezerTitleMatch(want, got string) int {
++	w, g := util.NormalizeTitle(want), util.NormalizeTitle(got)
++	if w == "" || g == "" {
++		return 0
++	}
++	if w == g {
++		return 2
++	}
++	if len(w) <= 3 || len(g) <= 3 || !(strings.Contains(g, w) || strings.Contains(w, g)) {
++		return 0
++	}
++	lw, lg := strings.ToLower(want), strings.ToLower(got)
++	for _, v := range deezerVersionWords {
++		if strings.Contains(lg, v) != strings.Contains(lw, v) {
++			return 0
++		}
++	}
++	return 1
++}
++
++func deezerSameLength(trackMs, deezerSec int) bool {
++	return trackMs <= 0 || deezerSec <= 0 || util.Abs(trackMs/1000-deezerSec) <= 10
++}
++
++func (c *Deezer) QueryTrack(track *models.Track) error {
++	title := track.CleanTitle
++	if title == "" {
++		title = track.Title
++	}
++	// The recording's ISRC: the same recording on Deezer, if it's by the same artist
++	for _, isrc := range track.ISRCs {
++		var t deezerTrack
++		if err := c.get("/track/isrc:"+url.PathEscape(isrc), &t); err != nil {
++			slog.Debug("deezer isrc lookup failed", "isrc", isrc, "err", err)
++			continue
++		}
++		if t.Error == nil && t.ID != 0 && (t.Readable == nil || *t.Readable) && deezerSameArtist(track.MainArtist, t.Artist.Name) {
++			track.ID = fmt.Sprint(t.ID)
++			slog.Debug("deezer match by isrc", "track", title, "isrc", isrc, "id", track.ID)
++			return nil
++		}
++	}
++	// Otherwise a search: same title and artist, about the same length, none of
++	// FILTER_LIST's words (live, remix...) unless the song has them too
++	var s deezerSearch
++	q := fmt.Sprintf("%s %s", track.MainArtist, util.CleanSearchTitle(title))
++	if err := c.get("/search?limit=25&q="+url.QueryEscape(q), &s); err != nil {
++		return fmt.Errorf("[deezer] search failed for %s - %s: %w", title, track.MainArtist, err)
++	}
++	for _, level := range []int{2, 1} { // the same title before a longer one
++		for _, t := range s.Data {
++			if t.Readable != nil && !*t.Readable {
++				continue
++			}
++			if deezerTitleMatch(title, t.Title) != level || !deezerSameArtist(track.MainArtist, t.Artist.Name) || !deezerSameLength(track.Duration, t.Duration) {
++				continue
++			}
++			if ContainsKeyword(*track, t.Title, c.Cfg.Filters.FilterList) {
++				continue
++			}
++			track.ID = fmt.Sprint(t.ID)
++			slog.Debug("deezer match by search", "track", title, "id", track.ID, "deezerTitle", t.Title)
++			return nil
++		}
++	}
++	return fmt.Errorf("[deezer] not on Deezer: %s - %s", title, track.MainArtist)
++}
++
++func (c *Deezer) GetTrack(track *models.Track) error {
++	req, err := http.NewRequest("GET", fmt.Sprintf("%s/Items/ext-deezer-song-%s/Download",
++		strings.TrimRight(c.Cfg.AllstarrURL, "/"), url.PathEscape(track.ID)), nil)
++	if err != nil {
++		return err
++	}
++	if c.Cfg.APIKey != "" { // the Jellyfin key: Allstarr passes logins on to Jellyfin
++		req.Header.Set("Authorization", fmt.Sprintf("MediaBrowser Token=%s, Client=Explo", c.Cfg.APIKey))
++	}
++	resp, err := c.files.Do(req)
++	if err != nil {
++		return fmt.Errorf("[deezer] allstarr: %w", err)
++	}
++	defer func() { _ = resp.Body.Close() }()
++	if resp.StatusCode != http.StatusOK {
++		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
++		return fmt.Errorf("[deezer] allstarr couldn't get %s - %s: %s %s", track.Title, track.MainArtist, resp.Status, strings.TrimSpace(string(msg)))
++	}
++
++	ext := "mp3"
++	switch ct := strings.ToLower(resp.Header.Get("Content-Type")); {
++	case strings.Contains(ct, "flac"):
++		ext = "flac"
++	case strings.Contains(ct, "mp4"), strings.Contains(ct, "m4a"), strings.Contains(ct, "aac"):
++		ext = "m4a"
++	case strings.Contains(ct, "ogg"), strings.Contains(ct, "opus"):
++		ext = "opus"
++	}
++	track.File = fmt.Sprintf("%s.%s", getFilename(track.Title, track.Artist), ext)
++	out := filepath.Join(c.DownloadDir, track.File)
++	tmp := out + ".part"
++	f, err := os.Create(tmp)
++	if err != nil {
++		return fmt.Errorf("[deezer] %w", err)
++	}
++	n, err := io.Copy(f, resp.Body)
++	if cerr := f.Close(); err == nil {
++		err = cerr
++	}
++	if err == nil && n < 64*1024 {
++		err = fmt.Errorf("only %d bytes", n)
++	}
++	if err != nil {
++		_ = os.Remove(tmp)
++		return fmt.Errorf("[deezer] saving %s: %w", track.File, err)
++	}
++	// Renamed when complete, so Jellyfin never reads half a file
++	if err := os.Rename(tmp, out); err != nil {
++		_ = os.Remove(tmp)
++		return fmt.Errorf("[deezer] %w", err)
++	}
++	track.Present = true
++	slog.Info("download finished", "service", "deezer", "track", track.File)
++	return nil
++}
++
++func (c *Deezer) GetConf() (MonitorConfig, error) {
++	return MonitorConfig{}, fmt.Errorf("[deezer] no monitoring required")
++}
++
++func (c *Deezer) GetDownloadStatus(tracks []*models.Track) (map[string]FileStatus, error) {
++	return nil, fmt.Errorf("no monitoring required")
++}
++
++func (c *Deezer) Cleanup(track models.Track, ID string) error { return nil }
++
++func (c *Deezer) MoveDownload(srcDir, destDir, trackPath string, track *models.Track) error {
++	return nil
++}
+diff --git a/src/downloader/downloader.go b/src/downloader/downloader.go
+index 7119948..1288670 100644
+--- a/src/downloader/downloader.go
++++ b/src/downloader/downloader.go
+@@ -40,6 +40,8 @@ func NewDownloader(cfg *cfg.DownloadConfig, httpClient *util.HttpClient, filterL
+ 		switch service {
+ 		case "youtube":
+ 			downloader = append(downloader, NewYoutube(cfg.Youtube, cfg.Discovery, cfg.DownloadDir, httpClient))
++		case "deezer":
++			downloader = append(downloader, NewDeezer(cfg.Deezer, cfg.DownloadDir))
+ 		case "slskd":
+ 			slskdClient := NewSlskd(cfg.Slskd, cfg.DownloadDir)
+ 			slskdClient.AddHeader()
+@@ -127,7 +129,7 @@ func (c *DownloadClient) StartDownload(tracks *[]*models.Track) {
+ }
+ func (c *DownloadClient) needsDownloadDir() bool {
+ 	for _, svc := range c.Cfg.Services {
+-		if svc == "youtube" || svc == "youtube-music" {
++		if svc == "youtube" || svc == "youtube-music" || svc == "deezer" {
+ 			return true
+ 		}
+ 	}
+@@ -137,7 +139,11 @@ func (c *DownloadClient) needsDownloadDir() bool {
+ 	return c.Cfg.Slskd.MigrateDL
+ }
+ 
+-func (c *DownloadClient) DeleteSongs() {
++// DeleteSongs removes last run's downloads and returns their names (folder/file), so
++// the music system's copies, still in its database until its next scan, aren't taken
++// for songs that are already there.
++func (c *DownloadClient) DeleteSongs() []string {
++	var deleted []string
+ 	entries, err := os.ReadDir(c.Cfg.DownloadDir)
+ 	if err != nil {
+ 		slog.Error("failed to read directory", "context", err.Error())
+@@ -148,9 +154,12 @@ func (c *DownloadClient) DeleteSongs() {
+ 
+ 			if err != nil {
+ 				slog.Error("failed to remove file", "context", err.Error())
++			} else {
++				deleted = append(deleted, filepath.Base(filepath.Clean(c.Cfg.DownloadDir))+"/"+entry.Name())
+ 			}
+ 		}
+ 	}
++	return deleted
+ }
+ 
+ func filterLocalTracks(tracks *[]*models.Track, preDownload bool) { // filter local tracks
 diff --git a/src/main/main.go b/src/main/main.go
-index 19f9823..5a02b07 100644
+index 19f9823..310f84f 100644
 --- a/src/main/main.go
 +++ b/src/main/main.go
-@@ -196,6 +196,10 @@ func main() {
+@@ -14,6 +14,7 @@ import (
+ 	"strings"
+ 
+ 	"explo/src/client"
++	clientpkg "explo/src/client" // the package, where a variable is named client
+ 	"explo/src/config"
+ 	"explo/src/discovery"
+ 	"explo/src/downloader"
+@@ -196,6 +197,10 @@ func main() {
  	} else {
  		disc := discovery.NewDiscoverer(cfg.DiscoveryCfg, httpClient)
  		tracks, err = disc.Discover()
@@ -83,3 +523,20 @@ index 19f9823..5a02b07 100644
  	}
  
  	if err != nil {
+@@ -225,7 +230,7 @@ func main() {
+ 		}
+ 	}
+ 	if cfg.Flags.CleanDownloads && cfg.DownloadCfg.UseSubDir {
+-		downloader.DeleteSongs()
++		clientpkg.SetDeletedFiles(downloader.DeleteSongs())
+ 	}
+ 	if cfg.Flags.DownloadMode != "force" {
+ 		if err := client.CheckTracks(tracks); err != nil { // Check if tracks exist on system before downloading
+@@ -241,6 +246,7 @@ func main() {
+ 		}
+ 	}
+ 
++	clientpkg.SetDeletedFiles(nil) // downloaded again by now, under the same names
+ 	if err := client.CreatePlaylist(tracks); err != nil {
+ 		slog.Warn(err.Error())
+ 	} else {

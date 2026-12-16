@@ -731,6 +731,13 @@ else
   file_set "$EXPLO_ENV" API_KEY "$(jf_key Explo)"
   file_set "$EXPLO_ENV" LISTENBRAINZ_USER "$LB_USER"
   file_set "$EXPLO_ENV" LISTENBRAINZ_USER_TOKEN "$LB_TOKEN"
+  # With a Deezer account, songs come from Deezer through Allstarr (exact, fully
+  # tagged); YouTube gets what Deezer doesn't have.
+  if [ -n "$(env_val DEEZER_ARL)" ]; then
+    file_set "$EXPLO_ENV" DOWNLOAD_SERVICES deezer,youtube
+  else
+    file_set "$EXPLO_ENV" DOWNLOAD_SERVICES youtube
+  fi
 
   # Everyone else with a ListenBrainz token in the plugin (Dashboard -> Plugins ->
   # ListenBrainz, "Enable submitting listens" ticked) gets their own Discover Weekly

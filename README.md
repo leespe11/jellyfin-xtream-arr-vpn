@@ -568,10 +568,13 @@ YouTube Music's discovery, without keeping everything it suggests:
    Each Monday it makes you a **Weekly Exploration** playlist: about 50 songs you
    haven't heard, by artists like the ones you play. Explo takes the first 25
    (`MAX_TRACKS` in `config/explo/.env`; 0 for all).
-2. **Explo** fetches that playlist every Tuesday, downloads the songs from YouTube into
-   `MUSIC_IMPORT_DIR/Discover Weekly` and makes a Jellyfin playlist of them. Last week's
-   songs are deleted first, so it takes ~250 MB however long you use it. To keep a song,
-   add its album or artist in Lidarr.
+2. **Explo** fetches that playlist every Tuesday, downloads the songs into
+   `MUSIC_IMPORT_DIR/Discover Weekly` and makes a Jellyfin playlist of them. With a
+   Deezer account (`DEEZER_ARL`), each song comes from Deezer through Allstarr: the exact
+   recording (by its ISRC), MP3 320, fully tagged. What Deezer doesn't have, or without
+   an account everything, comes from YouTube Music. Last week's songs are deleted first,
+   so it takes ~250 MB however long you use it. To keep a song, add its album or artist
+   in Lidarr.
 
 To turn it on, sign up at ListenBrainz and copy your user token from its Settings page;
 `generate-env.sh` asks for both (or put them in `.env` as `LISTENBRAINZ_USER` and
@@ -587,7 +590,9 @@ playing). Without a token there, their plays aren't sent anywhere. Run `bootstra
 and they get their own Discover Weekly too: the same Explo makes theirs an hour after
 yours (another hour for each further person), into `MUSIC_IMPORT_DIR/Discover Weekly/<their
 name>`, as a playlist only they see. Explo is built here with a small patch
-(`build/explo/explo.patch`) so each person's weekly run replaces only their own playlist.
+(`build/explo/explo.patch`): each person's weekly run replaces only their own playlist,
+songs come from Deezer first, a song already in your library is recognised only among
+the Music library's songs, and the playlist is made once Jellyfin has read the new songs.
 
 ### Any song from Finamp or Feishin (Allstarr)
 

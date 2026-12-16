@@ -3,7 +3,13 @@
 # Weekly, as they all have the same name), MAX_TRACKS keeps the first N songs, and a
 # song already in Jellyfin is only looked for among the Music library's songs, with an
 # empty artist or album no longer counting as a match (a TV episode with the song's
-# title was put in the playlist in place of the song).
+# title was put in the playlist in place of the song), nor a download that
+# --clean-downloads has just deleted (Jellyfin still lists it until its next scan, and
+# the song was then neither downloaded nor in the playlist). DOWNLOAD_SERVICES=deezer
+# finds the song on Deezer (by ISRC, else title, artist and length) and has Allstarr
+# download it, tagged in full. After downloading, Jellyfin's Music library is scanned for
+# new files (not every song re-read) and Explo waits until the scan is over, rather than
+# a fixed two minutes after which new songs could still be unread, named after the file.
 # Built by docker compose (bootstrap.sh) from Explo's source at EXPLO_VERSION; only the
 # explo program is rebuilt, the rest is the published image of that version.
 ARG EXPLO_VERSION=v1.2.0

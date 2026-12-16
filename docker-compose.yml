@@ -214,10 +214,13 @@ services:
   # Built here from Explo 1.2.0 plus build/explo/explo.patch: each person's run replaces
   # only their own playlist (Explo otherwise finds another user's playlist of the same
   # name and deletes that one), MAX_TRACKS limits the songs, and songs already in Jellyfin
-  # are matched only in the Music library (not a TV episode of the same title). Built
-  # once, when this tag is missing; a new tag rebuilds it.
+  # are matched only in the Music library (not a TV episode of the same title, nor last
+  # week's download that --clean-downloads just deleted), songs come from Deezer through
+  # Allstarr first (DOWNLOAD_SERVICES=deezer,youtube, set by bootstrap.sh with a Deezer
+  # account), and the playlist is made once Jellyfin has finished reading the new songs.
+  # Built once, when this tag is missing; a new tag rebuilds it.
   explo:
-    image: explo-patched:1.2.0-2
+    image: explo-patched:1.2.0-3
     profiles: [music]
     build:
       context: ./build/explo
