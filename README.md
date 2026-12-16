@@ -573,8 +573,14 @@ YouTube Music's discovery, without keeping everything it suggests:
    Deezer account (`DEEZER_ARL`), each song comes from Deezer through Allstarr: the exact
    recording (by its ISRC), MP3 320, fully tagged. What Deezer doesn't have, or without
    an account everything, comes from YouTube Music. Last week's songs are deleted first,
-   so it takes ~250 MB however long you use it. To keep a song, add its album or artist
-   in Lidarr.
+   so it takes ~250 MB however long you use it.
+3. **To keep a song, heart it or add it to one of your playlists**, in Finamp or
+   Feishin. Before deleting last week's songs, Explo looks for those (anyone's hearts,
+   any other playlist) and keeps them the way Allstarr keeps a [D] song: Lidarr gets the
+   album first (your Lidarr quality), Deezer's copy only if Lidarr can't. Once the kept
+   copy is in your library (Lidarr can take a few hours), the next week's run moves the
+   heart or playlist entry over to it and deletes Explo's copy; until then Explo's copy
+   stays, so nothing is lost in between.
 
 To turn it on, sign up at ListenBrainz and copy your user token from its Settings page;
 `generate-env.sh` asks for both (or put them in `.env` as `LISTENBRAINZ_USER` and

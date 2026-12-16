@@ -217,10 +217,12 @@ services:
   # are matched only in the Music library (not a TV episode of the same title, nor last
   # week's download that --clean-downloads just deleted), songs come from Deezer through
   # Allstarr first (DOWNLOAD_SERVICES=deezer,youtube, set by bootstrap.sh with a Deezer
-  # account), and the playlist is made once Jellyfin has finished reading the new songs.
+  # account), the playlist is made once Jellyfin has finished reading the new songs, and
+  # a song someone hearted or put in another playlist isn't deleted but kept (Allstarr,
+  # Lidarr first) and swapped for the kept copy.
   # Built once, when this tag is missing; a new tag rebuilds it.
   explo:
-    image: explo-patched:1.2.0-4
+    image: explo-patched:1.2.0-5
     profiles: [music]
     build:
       context: ./build/explo

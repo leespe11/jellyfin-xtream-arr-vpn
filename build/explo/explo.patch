@@ -165,6 +165,241 @@ index ab4100c..b75eae2 100644
  	body, err := c.HttpClient.MakeRequest("GET", c.Cfg.URL+queryParams, nil, c.Cfg.Creds.Headers)
  	if err != nil {
  		return err
+diff --git a/src/client/keep.go b/src/client/keep.go
+new file mode 100644
+index 0000000..25db286
+--- /dev/null
++++ b/src/client/keep.go
+@@ -0,0 +1,229 @@
++package client
++
++import (
++	"encoding/json"
++	"fmt"
++	"net/url"
++	"os"
++	"path"
++	"path/filepath"
++	"strings"
++
++	"explo/src/util"
++)
++
++// Songs of Explo's download folder that someone keeps: hearted by any Jellyfin user, or
++// in a playlist other than this run's own. --clean-downloads would delete them (and the
++// heart or playlist entry with them), so they're handed to Allstarr's keep flow and
++// their file stays until the kept copy has taken their place (see main/keep.go).
++
++// KeepRef is one heart (PlaylistID empty) or one playlist entry on Explo's copy.
++type KeepRef struct {
++	UserID     string
++	PlaylistID string
++	EntryID    string
++	Replaced   bool // that user's hearts / that playlist already have another copy
++}
++
++type KeepCandidate struct {
++	File        string // file name in the download folder
++	ItemID      string
++	Title       string
++	Artist      string
++	DurationSec int
++	Refs        []KeepRef
++}
++
++type keepItem struct {
++	ID             string   `json:"Id"`
++	Name           string   `json:"Name"`
++	Path           string   `json:"Path"`
++	AlbumArtist    string   `json:"AlbumArtist"`
++	Artists        []string `json:"Artists"`
++	RunTimeTicks   int64    `json:"RunTimeTicks"`
++	PlaylistItemID string   `json:"PlaylistItemId"`
++}
++
++type keepItems struct {
++	Items []keepItem `json:"Items"`
++}
++
++func (c *Jellyfin) keepGet(p string, out any) error {
++	body, err := c.HttpClient.MakeRequest("GET", c.Cfg.URL+p, nil, c.Cfg.Creds.Headers)
++	if err != nil {
++		return err
++	}
++	return json.Unmarshal(body, out)
++}
++
++func (it keepItem) artist() string {
++	if len(it.Artists) > 0 && it.Artists[0] != "" {
++		return it.Artists[0]
++	}
++	return it.AlbumArtist
++}
++
++// The same song: same title (feat./remaster tails aside), artists that contain each other
++func sameSong(a, b keepItem) bool {
++	ta, tb := util.NormalizeTitle(a.Name), util.NormalizeTitle(b.Name)
++	if ta == "" || ta != tb {
++		return false
++	}
++	x, y := util.AlnumOnly(strings.ToLower(a.artist())), util.AlnumOnly(strings.ToLower(b.artist()))
++	return x != "" && y != "" && (strings.Contains(x, y) || strings.Contains(y, x))
++}
++
++// FindKept lists the download folder's songs someone keeps. Only Jellyfin's paths name
++// the folder as Jellyfin sees it: they're recognised by their file name and the
++// download folder's name, and when this run's playlist still exists, by the exact folder
++// its songs are in (so another person's folder of the same name never counts).
++func (c *Jellyfin) FindKept(downloadDir string) (map[string]*KeepCandidate, error) {
++	entries, err := os.ReadDir(downloadDir)
++	if err != nil {
++		return nil, err
++	}
++	files := map[string]bool{}
++	for _, e := range entries {
++		if !e.IsDir() {
++			files[e.Name()] = true
++		}
++	}
++	out := map[string]*KeepCandidate{}
++	if len(files) == 0 {
++		return out, nil
++	}
++	sub := filepath.Base(filepath.Clean(downloadDir))
++
++	ownPlaylist := ""
++	jfDir := ""
++	if err := c.SearchPlaylist(); err == nil {
++		ownPlaylist = c.Cfg.PlaylistID
++		var own keepItems
++		if c.keepGet(fmt.Sprintf("/Playlists/%s/Items?Fields=Path", url.PathEscape(ownPlaylist)), &own) == nil {
++			for _, it := range own.Items {
++				p := strings.ReplaceAll(it.Path, "\\", "/")
++				if files[path.Base(p)] && path.Base(path.Dir(p)) == sub {
++					jfDir = path.Dir(p)
++					break
++				}
++			}
++		}
++	}
++	inFolder := func(p string) bool {
++		p = strings.ReplaceAll(p, "\\", "/")
++		if !files[path.Base(p)] {
++			return false
++		}
++		if jfDir != "" {
++			return path.Dir(p) == jfDir
++		}
++		return path.Base(path.Dir(p)) == sub
++	}
++	candidate := func(it keepItem) *KeepCandidate {
++		f := path.Base(strings.ReplaceAll(it.Path, "\\", "/"))
++		if out[f] == nil {
++			out[f] = &KeepCandidate{File: f, ItemID: it.ID, Title: it.Name, Artist: it.artist(),
++				DurationSec: int(it.RunTimeTicks / 10000000)}
++		}
++		return out[f]
++	}
++
++	var users []JFUser
++	if err := c.keepGet("/Users", &users); err != nil {
++		return nil, fmt.Errorf("listing users: %w", err)
++	}
++	type playlist struct {
++		name    string
++		viewers []string // users who see it: the owner, those it's shared with, or all if public
++	}
++	playlists := map[string]*playlist{}
++	var order []string
++	for _, u := range users {
++		uid := url.QueryEscape(u.ID)
++		var favs keepItems
++		if err := c.keepGet("/Items?Recursive=true&IncludeItemTypes=Audio&Filters=IsFavorite&Fields=Path&userId="+uid, &favs); err != nil {
++			return nil, fmt.Errorf("hearts of %s: %w", u.Name, err)
++		}
++		for _, it := range favs.Items {
++			if !inFolder(it.Path) {
++				continue
++			}
++			ref := KeepRef{UserID: u.ID}
++			for _, other := range favs.Items {
++				if other.ID != it.ID && !inFolder(other.Path) && sameSong(it, other) {
++					ref.Replaced = true
++				}
++			}
++			cand := candidate(it)
++			cand.Refs = append(cand.Refs, ref)
++		}
++
++		var pls keepItems
++		if err := c.keepGet("/Items?Recursive=true&IncludeItemTypes=Playlist&userId="+uid, &pls); err != nil {
++			return nil, fmt.Errorf("playlists of %s: %w", u.Name, err)
++		}
++		for _, pl := range pls.Items {
++			if pl.ID == ownPlaylist {
++				continue
++			}
++			if playlists[pl.ID] == nil {
++				playlists[pl.ID] = &playlist{name: pl.Name}
++				order = append(order, pl.ID)
++			}
++			playlists[pl.ID].viewers = append(playlists[pl.ID].viewers, u.ID)
++		}
++	}
++
++	for _, plID := range order {
++		pl := playlists[plID]
++		var items keepItems
++		if err := c.keepGet(fmt.Sprintf("/Playlists/%s/Items?Fields=Path&userId=%s", url.PathEscape(plID), url.QueryEscape(pl.viewers[0])), &items); err != nil {
++			return nil, fmt.Errorf("playlist %s: %w", pl.name, err)
++		}
++		editor := ""
++		for _, it := range items.Items {
++			if !inFolder(it.Path) {
++				continue
++			}
++			if editor == "" {
++				if editor = c.playlistEditor(plID, pl.viewers); editor == "" {
++					editor = pl.viewers[0] // nobody can add: the file stays, with its entry
++				}
++			}
++			ref := KeepRef{UserID: editor, PlaylistID: plID, EntryID: it.PlaylistItemID}
++			for _, other := range items.Items {
++				if other.ID != it.ID && !inFolder(other.Path) && sameSong(it, other) {
++					ref.Replaced = true
++				}
++			}
++			cand := candidate(it)
++			cand.Refs = append(cand.Refs, ref)
++		}
++	}
++	return out, nil
++}
++
++// The user who may add to a playlist (its owner, or someone it's shared with to edit):
++// Jellyfin doesn't say who owns one, but it answers an add of no songs with 204 for them
++// and 403 for anyone else, and the playlist stays as it was.
++func (c *Jellyfin) playlistEditor(playlistID string, users []string) string {
++	for _, u := range users {
++		p := fmt.Sprintf("%s/Playlists/%s/Items?ids=&userId=%s", c.Cfg.URL, url.PathEscape(playlistID), url.QueryEscape(u))
++		if _, err := c.HttpClient.MakeRequest("POST", p, nil, c.Cfg.Creds.Headers); err == nil {
++			return u
++		}
++	}
++	return ""
++}
++
++// DropRef takes the heart or playlist entry off Explo's copy, once the kept copy has it.
++func (c *Jellyfin) DropRef(itemID string, ref KeepRef) error {
++	var p string
++	if ref.PlaylistID == "" {
++		p = fmt.Sprintf("/UserFavoriteItems/%s?userId=%s", url.PathEscape(itemID), url.QueryEscape(ref.UserID))
++	} else {
++		p = fmt.Sprintf("/Playlists/%s/Items?entryIds=%s", url.PathEscape(ref.PlaylistID), url.QueryEscape(ref.EntryID))
++	}
++	_, err := c.HttpClient.MakeRequest("DELETE", c.Cfg.URL+p, nil, c.Cfg.Creds.Headers)
++	return err
++}
 diff --git a/src/config/config.go b/src/config/config.go
 index 2205cdc..3f71bae 100644
 --- a/src/config/config.go
@@ -237,10 +472,10 @@ index 993b5c2..136902b 100644
  			return ordered[i].Tag < ordered[j].Tag
 diff --git a/src/downloader/deezer.go b/src/downloader/deezer.go
 new file mode 100644
-index 0000000..1335989
+index 0000000..663f28f
 --- /dev/null
 +++ b/src/downloader/deezer.go
-@@ -0,0 +1,266 @@
+@@ -0,0 +1,315 @@
 +package downloader
 +
 +import (
@@ -252,6 +487,7 @@ index 0000000..1335989
 +	"net/url"
 +	"os"
 +	"path/filepath"
++	"regexp"
 +	"strings"
 +	"time"
 +
@@ -466,7 +702,8 @@ index 0000000..1335989
 +	case strings.Contains(ct, "ogg"), strings.Contains(ct, "opus"):
 +		ext = "opus"
 +	}
-+	track.File = fmt.Sprintf("%s.%s", getFilename(track.Title, track.Artist), ext)
++	// The Deezer id in the name: a song someone keeps is handed to Allstarr by it (KeepID)
++	track.File = fmt.Sprintf("%s [deezer-%s].%s", getFilename(track.Title, track.Artist), track.ID, ext)
 +	out := filepath.Join(c.DownloadDir, track.File)
 +	tmp := out + ".part"
 +	f, err := os.Create(tmp)
@@ -494,6 +731,53 @@ index 0000000..1335989
 +	return nil
 +}
 +
++var deezerIDInName = regexp.MustCompile(`\[deezer-(\d+)\]`)
++
++// KeepID is the Deezer id of a downloaded song: from its file name when it came from
++// Deezer, else looked up by its title, artist and length.
++func (c *Deezer) KeepID(file, title, artist string, durationSec int) string {
++	if m := deezerIDInName.FindStringSubmatch(file); m != nil {
++		return m[1]
++	}
++	t := &models.Track{Title: title, CleanTitle: title, Artist: artist, MainArtist: artist, Duration: durationSec * 1000}
++	if c.byISRC(t) || c.bySearch(t) {
++		return t.ID
++	}
++	return ""
++}
++
++// Keep hands the song to Allstarr's keep flow, as if that person had hearted it or
++// added it to that playlist in Finamp: Lidarr gets its album first (Lidarr's quality),
++// and only when Lidarr can't is Deezer's copy kept; the kept copy then gets the heart or
++// goes in the playlist. Allstarr answers at once and does this in the background.
++func (c *Deezer) Keep(deezerID, userID, playlistID string) error {
++	song := "ext-deezer-song-" + url.PathEscape(deezerID)
++	base := strings.TrimRight(c.Cfg.AllstarrURL, "/")
++	var u string
++	if playlistID == "" {
++		u = fmt.Sprintf("%s/UserFavoriteItems/%s?userId=%s", base, song, url.QueryEscape(userID))
++	} else {
++		u = fmt.Sprintf("%s/Playlists/%s/Items?ids=%s&userId=%s", base, url.PathEscape(playlistID), song, url.QueryEscape(userID))
++	}
++	req, err := http.NewRequest("POST", u, nil)
++	if err != nil {
++		return err
++	}
++	if c.Cfg.APIKey != "" {
++		req.Header.Set("Authorization", fmt.Sprintf("MediaBrowser Token=%s, Client=Explo", c.Cfg.APIKey))
++	}
++	resp, err := c.files.Do(req) // Allstarr may take ~25 s to answer a playlist add
++	if err != nil {
++		return fmt.Errorf("allstarr: %w", err)
++	}
++	defer func() { _ = resp.Body.Close() }()
++	if resp.StatusCode >= 300 {
++		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
++		return fmt.Errorf("allstarr: %s %s", resp.Status, strings.TrimSpace(string(msg)))
++	}
++	return nil
++}
++
 +func (c *Deezer) GetConf() (MonitorConfig, error) {
 +	return MonitorConfig{}, fmt.Errorf("[deezer] no monitoring required")
 +}
@@ -508,7 +792,7 @@ index 0000000..1335989
 +	return nil
 +}
 diff --git a/src/downloader/downloader.go b/src/downloader/downloader.go
-index 7119948..5dc0108 100644
+index 7119948..b31be01 100644
 --- a/src/downloader/downloader.go
 +++ b/src/downloader/downloader.go
 @@ -40,6 +40,8 @@ func NewDownloader(cfg *cfg.DownloadConfig, httpClient *util.HttpClient, filterL
@@ -529,7 +813,7 @@ index 7119948..5dc0108 100644
  			return true
  		}
  	}
-@@ -137,7 +139,11 @@ func (c *DownloadClient) needsDownloadDir() bool {
+@@ -137,20 +139,27 @@ func (c *DownloadClient) needsDownloadDir() bool {
  	return c.Cfg.Slskd.MigrateDL
  }
  
@@ -537,12 +821,16 @@ index 7119948..5dc0108 100644
 +// DeleteSongs removes last run's downloads and returns their names (folder/file), so
 +// the music system's copies, still in its database until its next scan, aren't taken
 +// for songs that are already there.
-+func (c *DownloadClient) DeleteSongs() []string {
++func (c *DownloadClient) DeleteSongs(keep map[string]bool) []string {
 +	var deleted []string
  	entries, err := os.ReadDir(c.Cfg.DownloadDir)
  	if err != nil {
  		slog.Error("failed to read directory", "context", err.Error())
-@@ -148,9 +154,12 @@ func (c *DownloadClient) DeleteSongs() {
+ 	}
+ 	for _, entry := range entries {
+-		if !(entry.IsDir()) {
++		if !(entry.IsDir()) && !keep[entry.Name()] { // keep: songs someone keeps (main/keep.go)
+ 			err = os.Remove(path.Join(c.Cfg.DownloadDir, entry.Name()))
  
  			if err != nil {
  				slog.Error("failed to remove file", "context", err.Error())
@@ -623,8 +911,142 @@ index f09795d..7f84618 100644
  	track.File = fmt.Sprintf("%s.%s", getFilename(track.Title, track.Artist), c.Cfg.FileExtension)
  	track.Present = fetchAndSaveVideo(ctx, *c, track)
  
+diff --git a/src/main/keep.go b/src/main/keep.go
+new file mode 100644
+index 0000000..2d673f1
+--- /dev/null
++++ b/src/main/keep.go
+@@ -0,0 +1,128 @@
++package main
++
++import (
++	"encoding/json"
++	"log/slog"
++	"os"
++	"path/filepath"
++	"slices"
++
++	clientpkg "explo/src/client"
++	"explo/src/config"
++	"explo/src/downloader"
++	"explo/src/util"
++)
++
++// Before --clean-downloads empties the download folder: a song someone keeps (hearted by
++// any Jellyfin user, or in another playlist) isn't deleted with the rest.
++//   - First it's handed to Allstarr's keep flow, once per heart and per playlist, as if
++//     that person had hearted it or added it there in Finamp: Lidarr gets its album
++//     first (Lidarr's quality), Deezer's copy only when Lidarr can't, and the kept copy
++//     gets the heart or goes in the playlist, in the background (hours at most).
++//   - Its file stays. A later run finds the kept copy beside it (in that person's
++//     hearts, in that playlist): the heart or entry comes off Explo's copy, and once
++//     nothing points at Explo's copy any more, its file is deleted like the others.
++//   - Without Deezer (DOWNLOAD_SERVICES), or if Allstarr couldn't keep it in 3 tries,
++//     the file just stays, with its heart and playlist entries.
++// Jellyfin only. Returns the file names not to delete.
++
++const keepTries = 3
++
++type keepState struct {
++	Tries  int    `json:"tries"`
++	Deezer string `json:"deezer,omitempty"`
++}
++
++func keepSongs(cfg *config.Config, c *clientpkg.Client, httpClient *util.HttpClient) map[string]bool {
++	keep := map[string]bool{}
++	jf, ok := c.API.(*clientpkg.Jellyfin)
++	if !ok {
++		return keep
++	}
++	dir := cfg.DownloadCfg.DownloadDir
++	cands, err := jf.FindKept(dir)
++	if err != nil {
++		if !os.IsNotExist(err) {
++			// Not knowing what's kept, nothing is deleted this week
++			slog.Warn("couldn't check which songs are kept; deleting none this week", "err", err)
++			entries, _ := os.ReadDir(dir)
++			for _, e := range entries {
++				keep[e.Name()] = true
++			}
++		}
++		return keep
++	}
++
++	// What was handed to Allstarr already, in a folder Jellyfin skips (".explo")
++	statePath := filepath.Join(dir, ".explo", "keep.json")
++	state := map[string]*keepState{}
++	if b, err := os.ReadFile(statePath); err == nil {
++		_ = json.Unmarshal(b, &state)
++	}
++
++	var deezer *downloader.Deezer
++	if slices.Contains(cfg.DownloadCfg.Services, "deezer") {
++		deezer = downloader.NewDeezer(cfg.DownloadCfg.Deezer, dir, httpClient)
++	}
++
++	for file, cand := range cands {
++		var pending []clientpkg.KeepRef
++		for _, ref := range cand.Refs {
++			if !ref.Replaced {
++				pending = append(pending, ref)
++				continue
++			}
++			// The kept copy is there: the heart / entry comes off Explo's copy
++			if err := jf.DropRef(cand.ItemID, ref); err != nil {
++				slog.Warn("couldn't move a heart or playlist entry to the kept copy", "song", cand.Title, "err", err)
++				pending = append(pending, ref)
++			}
++		}
++		if len(pending) == 0 {
++			slog.Info("kept copy in place; deleting Explo's copy", "song", cand.Title, "artist", cand.Artist)
++			delete(state, file)
++			continue
++		}
++		keep[file] = true
++		st := state[file]
++		if st == nil {
++			st = &keepState{}
++			state[file] = st
++		}
++		if deezer == nil || st.Tries >= keepTries {
++			slog.Info("kept: staying where it is", "song", cand.Title, "artist", cand.Artist)
++			continue
++		}
++		if st.Deezer == "" {
++			st.Deezer = deezer.KeepID(file, cand.Title, cand.Artist, cand.DurationSec)
++		}
++		if st.Deezer == "" {
++			st.Tries = keepTries
++			slog.Info("kept, not on Deezer: staying where it is", "song", cand.Title, "artist", cand.Artist)
++			continue
++		}
++		st.Tries++
++		for _, ref := range pending {
++			if err := deezer.Keep(st.Deezer, ref.UserID, ref.PlaylistID); err != nil {
++				slog.Warn("handing a kept song to Allstarr failed", "song", cand.Title, "err", err)
++			}
++		}
++		slog.Info("kept: handed to Allstarr (Lidarr first)", "song", cand.Title, "artist", cand.Artist,
++			"hearts_and_playlists", len(pending), "try", st.Tries)
++	}
++
++	// Forget songs that are gone or no longer kept
++	for file := range state {
++		if !keep[file] {
++			delete(state, file)
++		}
++	}
++	if len(state) == 0 {
++		_ = os.Remove(statePath)
++	} else if b, err := json.MarshalIndent(state, "", " "); err == nil {
++		if err := os.MkdirAll(filepath.Dir(statePath), 0755); err == nil {
++			_ = os.WriteFile(statePath, b, 0644)
++		}
++	}
++	return keep
++}
 diff --git a/src/main/main.go b/src/main/main.go
-index 19f9823..310f84f 100644
+index 19f9823..a91a73a 100644
 --- a/src/main/main.go
 +++ b/src/main/main.go
 @@ -14,6 +14,7 @@ import (
@@ -646,16 +1068,27 @@ index 19f9823..310f84f 100644
  	}
  
  	if err != nil {
-@@ -225,7 +230,7 @@ func main() {
+@@ -218,6 +223,10 @@ func main() {
+ 		slog.Error(err.Error(), "notify", true)
+ 		os.Exit(1)
+ 	}
++	keep := map[string]bool{}
++	if cfg.Flags.CleanDownloads && cfg.DownloadCfg.UseSubDir {
++		keep = keepSongs(&cfg, client, httpClient) // before this run's playlist is deleted
++	}
+ 	if cfg.ReplacePlaylist {
+ 		err := client.DeletePlaylist()
+ 		if err != nil {
+@@ -225,7 +234,7 @@ func main() {
  		}
  	}
  	if cfg.Flags.CleanDownloads && cfg.DownloadCfg.UseSubDir {
 -		downloader.DeleteSongs()
-+		clientpkg.SetDeletedFiles(downloader.DeleteSongs())
++		clientpkg.SetDeletedFiles(downloader.DeleteSongs(keep))
  	}
  	if cfg.Flags.DownloadMode != "force" {
  		if err := client.CheckTracks(tracks); err != nil { // Check if tracks exist on system before downloading
-@@ -241,6 +246,7 @@ func main() {
+@@ -241,6 +250,7 @@ func main() {
  		}
  	}
  

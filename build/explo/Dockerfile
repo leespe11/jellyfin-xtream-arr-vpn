@@ -13,6 +13,11 @@
 # A song Deezer can't find by title, or one that comes from YouTube (whose file Explo
 # tags itself), gets its details from ListenBrainz: the ISRC for a second try on Deezer,
 # and year, genre (MusicBrainz genres only), album artist and track number for the tags.
+# Before --clean-downloads, a song anyone hearted or put in another playlist is handed to
+# Allstarr's keep flow (Lidarr first, Deezer's copy if Lidarr can't), as that person
+# (a playlist's owner is found with an add of no songs, which only they may make); its
+# file stays until a later run finds the kept copy with the heart / in the playlist,
+# moves them over and deletes it (src/main/keep.go).
 # Built by docker compose (bootstrap.sh) from Explo's source at EXPLO_VERSION; only the
 # explo program is rebuilt, the rest is the published image of that version.
 ARG EXPLO_VERSION=v1.2.0
