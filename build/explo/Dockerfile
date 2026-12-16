@@ -10,6 +10,9 @@
 # download it, tagged in full. After downloading, Jellyfin's Music library is scanned for
 # new files (not every song re-read) and Explo waits until the scan is over, rather than
 # a fixed two minutes after which new songs could still be unread, named after the file.
+# A song Deezer can't find by title, or one that comes from YouTube (whose file Explo
+# tags itself), gets its details from ListenBrainz: the ISRC for a second try on Deezer,
+# and year, genre (MusicBrainz genres only), album artist and track number for the tags.
 # Built by docker compose (bootstrap.sh) from Explo's source at EXPLO_VERSION; only the
 # explo program is rebuilt, the rest is the published image of that version.
 ARG EXPLO_VERSION=v1.2.0

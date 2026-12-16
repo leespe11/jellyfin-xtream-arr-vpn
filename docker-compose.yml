@@ -220,7 +220,7 @@ services:
   # account), and the playlist is made once Jellyfin has finished reading the new songs.
   # Built once, when this tag is missing; a new tag rebuilds it.
   explo:
-    image: explo-patched:1.2.0-3
+    image: explo-patched:1.2.0-4
     profiles: [music]
     build:
       context: ./build/explo

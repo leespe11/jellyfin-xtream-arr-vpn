@@ -201,12 +201,46 @@ index 2205cdc..3f71bae 100644
  	Listenbrainz    Listenbrainz
  }
  type Listenbrainz struct {
+diff --git a/src/discovery/listenbrainz.go b/src/discovery/listenbrainz.go
+index 993b5c2..136902b 100644
+--- a/src/discovery/listenbrainz.go
++++ b/src/discovery/listenbrainz.go
+@@ -805,8 +805,9 @@ func (c *ListenBrainz) mbRequest(path string) (*MBRecording, error) {
+ }
+ 
+ type LBTag struct {
+-	Count int    `json:"count"`
+-	Tag   string `json:"tag"`
++	Count     int    `json:"count"`
++	Tag       string `json:"tag"`
++	GenreMBID string `json:"genre_mbid"` // set when the tag is one of MusicBrainz's genres
+ }
+ 
+ func topTags(tags []LBTag, limit int) []string {
+@@ -814,7 +815,16 @@ func topTags(tags []LBTag, limit int) []string {
+ 		return nil
+ 	}
+ 
+-	ordered := append([]LBTag(nil), tags...)
++	// Genres only: other tags are anything people typed ("offizielle charts", "5+ wochen")
++	ordered := make([]LBTag, 0, len(tags))
++	for _, t := range tags {
++		if t.GenreMBID != "" {
++			ordered = append(ordered, t)
++		}
++	}
++	if len(ordered) == 0 {
++		return nil
++	}
+ 	sort.SliceStable(ordered, func(i, j int) bool {
+ 		if ordered[i].Count == ordered[j].Count {
+ 			return ordered[i].Tag < ordered[j].Tag
 diff --git a/src/downloader/deezer.go b/src/downloader/deezer.go
 new file mode 100644
-index 0000000..6dce8e6
+index 0000000..1335989
 --- /dev/null
 +++ b/src/downloader/deezer.go
-@@ -0,0 +1,245 @@
+@@ -0,0 +1,266 @@
 +package downloader
 +
 +import (
@@ -235,14 +269,16 @@ index 0000000..6dce8e6
 +type Deezer struct {
 +	DownloadDir string
 +	Cfg         cfg.Deezer
++	HttpClient  *util.HttpClient // for ListenBrainz (enrich)
 +	api         *http.Client
 +	files       *http.Client
 +}
 +
-+func NewDeezer(c cfg.Deezer, downloadDir string) *Deezer {
++func NewDeezer(c cfg.Deezer, downloadDir string, httpClient *util.HttpClient) *Deezer {
 +	return &Deezer{
 +		DownloadDir: downloadDir,
 +		Cfg:         c,
++		HttpClient:  httpClient,
 +		api:         &http.Client{Timeout: 30 * time.Second},
 +		// Allstarr downloads the whole song from Deezer before it answers
 +		files: &http.Client{Timeout: 10 * time.Minute},
@@ -340,11 +376,21 @@ index 0000000..6dce8e6
 +}
 +
 +func (c *Deezer) QueryTrack(track *models.Track) error {
-+	title := track.CleanTitle
-+	if title == "" {
-+		title = track.Title
++	if c.byISRC(track) || c.bySearch(track) {
++		return nil
 +	}
-+	// The recording's ISRC: the same recording on Deezer, if it's by the same artist
++	// Not found by title: its ISRC (looked up now, only for these) finds the exact recording
++	if len(track.ISRCs) == 0 && !track.Enriched {
++		enrich(c.HttpClient, track)
++		if c.byISRC(track) {
++			return nil
++		}
++	}
++	return fmt.Errorf("[deezer] not on Deezer: %s - %s", track.Title, track.MainArtist)
++}
++
++// The recording's ISRC: the same recording on Deezer, if it's by the same artist
++func (c *Deezer) byISRC(track *models.Track) bool {
 +	for _, isrc := range track.ISRCs {
 +		var t deezerTrack
 +		if err := c.get("/track/isrc:"+url.PathEscape(isrc), &t); err != nil {
@@ -353,16 +399,25 @@ index 0000000..6dce8e6
 +		}
 +		if t.Error == nil && t.ID != 0 && (t.Readable == nil || *t.Readable) && deezerSameArtist(track.MainArtist, t.Artist.Name) {
 +			track.ID = fmt.Sprint(t.ID)
-+			slog.Debug("deezer match by isrc", "track", title, "isrc", isrc, "id", track.ID)
-+			return nil
++			slog.Debug("deezer match by isrc", "track", track.Title, "isrc", isrc, "id", track.ID)
++			return true
 +		}
 +	}
-+	// Otherwise a search: same title and artist, about the same length, none of
-+	// FILTER_LIST's words (live, remix...) unless the song has them too
++	return false
++}
++
++// A search: same title and artist, about the same length, none of FILTER_LIST's words
++// (live, remix...) unless the song has them too
++func (c *Deezer) bySearch(track *models.Track) bool {
++	title := track.CleanTitle
++	if title == "" {
++		title = track.Title
++	}
 +	var s deezerSearch
 +	q := fmt.Sprintf("%s %s", track.MainArtist, util.CleanSearchTitle(title))
 +	if err := c.get("/search?limit=25&q="+url.QueryEscape(q), &s); err != nil {
-+		return fmt.Errorf("[deezer] search failed for %s - %s: %w", title, track.MainArtist, err)
++		slog.Warn("deezer search failed", "track", title, "artist", track.MainArtist, "err", err)
++		return false
 +	}
 +	for _, level := range []int{2, 1} { // the same title before a longer one
 +		for _, t := range s.Data {
@@ -377,10 +432,10 @@ index 0000000..6dce8e6
 +			}
 +			track.ID = fmt.Sprint(t.ID)
 +			slog.Debug("deezer match by search", "track", title, "id", track.ID, "deezerTitle", t.Title)
-+			return nil
++			return true
 +		}
 +	}
-+	return fmt.Errorf("[deezer] not on Deezer: %s - %s", title, track.MainArtist)
++	return false
 +}
 +
 +func (c *Deezer) GetTrack(track *models.Track) error {
@@ -453,7 +508,7 @@ index 0000000..6dce8e6
 +	return nil
 +}
 diff --git a/src/downloader/downloader.go b/src/downloader/downloader.go
-index 7119948..1288670 100644
+index 7119948..5dc0108 100644
 --- a/src/downloader/downloader.go
 +++ b/src/downloader/downloader.go
 @@ -40,6 +40,8 @@ func NewDownloader(cfg *cfg.DownloadConfig, httpClient *util.HttpClient, filterL
@@ -461,7 +516,7 @@ index 7119948..1288670 100644
  		case "youtube":
  			downloader = append(downloader, NewYoutube(cfg.Youtube, cfg.Discovery, cfg.DownloadDir, httpClient))
 +		case "deezer":
-+			downloader = append(downloader, NewDeezer(cfg.Deezer, cfg.DownloadDir))
++			downloader = append(downloader, NewDeezer(cfg.Deezer, cfg.DownloadDir, httpClient))
  		case "slskd":
  			slskdClient := NewSlskd(cfg.Slskd, cfg.DownloadDir)
  			slskdClient.AddHeader()
@@ -500,6 +555,74 @@ index 7119948..1288670 100644
  }
  
  func filterLocalTracks(tracks *[]*models.Track, preDownload bool) { // filter local tracks
+diff --git a/src/downloader/enrich.go b/src/downloader/enrich.go
+new file mode 100644
+index 0000000..f4892f0
+--- /dev/null
++++ b/src/downloader/enrich.go
+@@ -0,0 +1,50 @@
++package downloader
++
++import (
++	"log/slog"
++
++	cfg "explo/src/config"
++	"explo/src/discovery"
++	"explo/src/models"
++	"explo/src/util"
++)
++
++// enrich looks up one song's details on ListenBrainz/MusicBrainz (year, genre, album
++// artist, track number, ISRCs), once, and only for songs that need it: one Deezer
++// couldn't find by title (its ISRC finds the exact recording) or one coming from YouTube
++// (whose file Explo tags itself). Deezer's own files are tagged by Allstarr. Title,
++// artist, length and file stay as they are.
++func enrich(httpClient *util.HttpClient, track *models.Track) {
++	if track.Enriched || track.MusicBrainzTrackID == "" || httpClient == nil {
++		return
++	}
++	track.Enriched = true
++	probe := *track
++	out, err := discovery.EnrichTracks(httpClient, cfg.Listenbrainz{}, []*models.Track{&probe})
++	if err != nil || len(out) == 0 || out[0] == nil {
++		slog.Debug("no details for song", "track", track.Title, "err", err)
++		return
++	}
++	e := out[0]
++	if e.Album != "" {
++		track.Album = e.Album
++	}
++	track.AlbumArtist = e.AlbumArtist
++	track.ArtistSort = e.ArtistSort
++	track.OriginalDate = e.OriginalDate
++	track.OriginalYear = e.OriginalYear
++	track.Genres = e.Genres
++	if len(e.ISRCs) > 0 {
++		track.ISRCs = e.ISRCs
++	}
++	track.Media = e.Media
++	track.TrackNumber, track.TrackTotal = e.TrackNumber, e.TrackTotal
++	track.DiscNumber, track.DiscTotal = e.DiscNumber, e.DiscTotal
++	track.ReleaseCountry, track.ReleaseStatus, track.ReleaseType = e.ReleaseCountry, e.ReleaseStatus, e.ReleaseType
++	track.MusicBrainzReleaseGroupID = e.MusicBrainzReleaseGroupID
++	track.MusicBrainzAlbumArtistID = e.MusicBrainzAlbumArtistID
++	track.MusicBrainzReleaseTrackID = e.MusicBrainzReleaseTrackID
++	if e.MusicBrainzAlbumID != "" {
++		track.MusicBrainzAlbumID = e.MusicBrainzAlbumID
++	}
++}
+diff --git a/src/downloader/youtube.go b/src/downloader/youtube.go
+index f09795d..7f84618 100644
+--- a/src/downloader/youtube.go
++++ b/src/downloader/youtube.go
+@@ -152,6 +152,7 @@ func (c *Youtube) filterYTMusic(track models.Track, results []YTMusicSearchResul
+ func (c *Youtube) GetTrack(track *models.Track) error {
+ 	ctx := context.Background() // ctx for yt-dlp
+ 
++	enrich(c.HttpClient, track) // Explo tags YouTube files itself: year, genre, album artist...
+ 	track.File = fmt.Sprintf("%s.%s", getFilename(track.Title, track.Artist), c.Cfg.FileExtension)
+ 	track.Present = fetchAndSaveVideo(ctx, *c, track)
+ 
 diff --git a/src/main/main.go b/src/main/main.go
 index 19f9823..310f84f 100644
 --- a/src/main/main.go
@@ -540,3 +663,13 @@ index 19f9823..310f84f 100644
  	if err := client.CreatePlaylist(tracks); err != nil {
  		slog.Warn(err.Error())
  	} else {
+diff --git a/src/models/types.go b/src/models/types.go
+index 2799957..1bd18c2 100644
+--- a/src/models/types.go
++++ b/src/models/types.go
+@@ -38,4 +38,5 @@ type Track struct {
+ 	MusicBrainzAlbumID        string
+ 	MusicBrainzReleaseTrackID string
+ 	MusicBrainzArtistID       string
++	Enriched                  bool // details already looked up (downloader/enrich.go)
+ }
