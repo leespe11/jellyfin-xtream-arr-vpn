@@ -66,6 +66,9 @@ Environment:
   TIMESTAMP_FIX   1 (default) to send streams through /stream/<id>, 0 for straight to Dispatcharr
   BUFFER          seconds of cushion to build before a channel starts playing (default 8;
                   0 = no cushion, send everything as it arrives)
+  START_BURST     seconds sent at once when a channel starts playing, taken from the
+                  cushion (default 2). More gets Jellyfin's first segments out sooner;
+                  what's sent early leaves the proxy's cushion for Jellyfin's buffer
   RESTART_FOR     seconds to keep asking Dispatcharr for a channel it gave up on (default 60)
   REFUSED_FOR     seconds of Dispatcharr refusing a channel (HTTP 503) before giving up (default 10)
   IDLE_AFTER      seconds a channel nobody is playing in Jellyfin stays open (default 20; 0 = off)
@@ -107,6 +110,7 @@ REFUSED_FOR = int(os.environ.get("REFUSED_FOR", "10"))
 IDLE_AFTER = int(os.environ.get("IDLE_AFTER", "20"))
 CHECK_EVERY = max(1, int(os.environ.get("CHECK_EVERY", "5")))
 BUFFER = max(0.0, float(os.environ.get("BUFFER", "8") or 0))
+START_BURST = max(0.0, float(os.environ.get("START_BURST", "2") or 0))
 JELLYFIN_URL = os.environ.get("JELLYFIN_URL", "http://localhost:8096").rstrip("/")
 JELLYFIN_API_KEY = os.environ.get("JELLYFIN_API_KEY", "").strip()
 JELLYFIN_USER = os.environ.get("JELLYFIN_USER", "").strip()
@@ -914,8 +918,7 @@ class Refused(OSError):
     pass
 
 
-START_BURST = 2             # seconds sent at once when playback starts (FFmpeg probes it)
-START_BURST_MAX = 6         # up to this many when the provider's replay leaves more than BUFFER spare
+START_BURST_MAX = max(6.0, START_BURST)    # sent at once at most, when the replay leaves more than BUFFER spare
 MAX_CUSHION = 60            # seconds of cushion kept at most; beyond it, sent at once
 QUEUE_LIMIT = 96 << 20      # bytes of cushion kept at most
 
@@ -933,8 +936,7 @@ class Pacer:
     sends such a burst on connecting, or after BUFFER seconds otherwise. Playback starts
     with START_BURST seconds sent at once, so FFmpeg and Jellyfin get their first
     segment without waiting in real time. When the burst leaves more than BUFFER
-    seconds queued, the spare is sent at once as well, up to START_BURST_MAX. The
-    cushion kept is never less than BUFFER seconds because of it."""
+    seconds queued, the spare is sent at once as well, up to START_BURST_MAX."""
 
     def __init__(self, stdin, stop, log):
         self.stdin, self.stop, self.log = stdin, stop, log
@@ -997,7 +999,7 @@ class Pacer:
                 if dts is not None and BUFFER > 0:
                     now = time.monotonic()
                     if anchor is None:
-                        burst = min(START_BURST_MAX, max(START_BURST, cushion - BUFFER))
+                        burst = min(cushion, max(START_BURST, min(START_BURST_MAX, cushion - BUFFER)))
                         self.log(f"playing with a {cushion:.0f} s cushion after {now - opened:.1f} s"
                                  f" ({burst:.0f} s sent at once)")
                         anchor = (now - burst, dts)
