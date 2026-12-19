@@ -51,6 +51,11 @@
              A new stream gets IDLE_AFTER seconds before it has to show up as played.
              This is skipped while Jellyfin is recording, and whenever Jellyfin can't
              be asked.
+             On a channel change Jellyfin opens the new channel before closing the old
+             one, and with one provider connection Dispatcharr refuses the new one
+             (HTTP 503) while the old one holds it. So on a 503 the proxy asks Jellyfin
+             at once, and closes the other channels nobody plays (older than 10 s),
+             instead of waiting out REFUSED_FOR.
              The playlist's stream addresses point here when TIMESTAMP_FIX is on and
              FFmpeg is installed; otherwise at Dispatcharr.
 
@@ -867,7 +872,8 @@ class Relay:
     def __init__(self, channel_id, proc, stop):
         self.channel_id, self.proc, self.stop = channel_id, proc, stop
         self.source_id = jellyfin_id(proxy_url(channel_id))
-        self.watched_at, self.close_asked, self.cut = time.time(), None, False
+        self.started = time.time()
+        self.watched_at, self.close_asked, self.cut = self.started, None, False
 
     def cut_off(self):
         self.cut = True
@@ -913,9 +919,61 @@ def watch_viewers():
                 r.cut_off()
 
 
+SWITCH_GRACE = 10          # seconds a new stream gets before it has to show up as played
+_free_jf = None
+_free_lock = threading.Lock()
+
+
+def free_unplayed(me, log, quiet):
+    """Dispatcharr refused channel `me` (HTTP 503). On a channel change that's the
+    provider's one connection still held by the channel the player just left: Jellyfin
+    keeps it open until the new one plays, and the new one can't play until it's free.
+    Closes the other streams here that nobody plays in Jellyfin (in Jellyfin, then cut
+    here at once), so the next ask gets the connection. A stream younger than
+    SWITCH_GRACE is left alone (its player may not show it as played yet), and so is
+    everything when Jellyfin can't tell what's played. Returns True when one was cut."""
+    global _free_jf
+    if IDLE_AFTER <= 0:
+        return False
+    with _free_lock:
+        if _free_jf is None:
+            _free_jf = Jellyfin()
+        if not _free_jf.usable:
+            return False
+        now = time.time()
+        with RELAYS_LOCK:
+            others = [r for r in RELAYS if r is not me and not r.cut and now - r.started >= SWITCH_GRACE]
+        if not others:
+            return False
+        try:
+            watching, why = _free_jf.watching({r.source_id for r in others} | {me.source_id})
+        except Exception as e:
+            watching, why = None, f"can't ask Jellyfin ({e})"
+        if watching is None:
+            if not quiet:
+                log(f"Dispatcharr is busy; not freeing another channel: {why}")
+            return False
+        freed = False
+        for r in others:
+            if r.source_id in watching:
+                if not quiet:
+                    log(f"Dispatcharr is busy; channel {r.channel_id} is still played in Jellyfin, leaving it")
+                continue
+            log(f"Dispatcharr is busy; freeing channel {r.channel_id}, which nobody plays in Jellyfin")
+            try:
+                _free_jf.close(r.source_id)
+            except Exception as e:
+                log(f"Jellyfin didn't close channel {r.channel_id} ({e}); cutting it off anyway")
+            r.cut_off()
+            freed = True
+        return freed
+
+
 # --- /stream/<id> ------------------------------------------------------------------
 class Refused(OSError):
-    pass
+    def __init__(self, status):
+        super().__init__(f"Dispatcharr answered HTTP {status}")
+        self.status = status
 
 
 START_BURST_MAX = max(6.0, START_BURST)    # sent at once at most, when the replay leaves more than BUFFER spare
@@ -1026,7 +1084,8 @@ def feed_ffmpeg(channel_id, proc, stop, state):
     the channel again (a fresh provider connection) until RESTART_FOR seconds pass
     without any new picture (replayed data doesn't count). Gives up sooner when
     Dispatcharr refuses the channel: at once if it doesn't know it (404), after
-    REFUSED_FOR seconds of 503 (the channel was stopped in Dispatcharr's web UI)."""
+    REFUSED_FOR seconds of 503 (the channel was stopped in Dispatcharr's web UI). On a
+    503, first frees a channel nobody plays any more (see free_unplayed)."""
     def log(msg):
         print(f"stream {channel_id}: {msg}", flush=True)
 
@@ -1034,7 +1093,7 @@ def feed_ffmpeg(channel_id, proc, stop, state):
     pacer = Pacer(proc.stdin, stop, log)
     threading.Thread(target=pacer.run, daemon=True).start()
     host = urlsplit(DISPATCHARR)
-    last_data, connections, refused_since = time.time(), 0, None
+    last_data, connections, refused_since, asked_free = time.time(), 0, None, False
     try:
         while not stop.is_set():
             why = "Dispatcharr ended the stream"
@@ -1048,7 +1107,7 @@ def feed_ffmpeg(channel_id, proc, stop, state):
                     log("Dispatcharr doesn't know this channel (HTTP 404); giving up")
                     return
                 if resp.status != 200:
-                    raise Refused(f"Dispatcharr answered HTTP {resp.status}")
+                    raise Refused(resp.status)
                 refused_since = None
                 connections += 1
                 if connections > 1:
@@ -1063,6 +1122,10 @@ def feed_ffmpeg(channel_id, proc, stop, state):
             except Refused as e:
                 why = str(e)
                 refused_since = refused_since or time.time()
+                if e.status == 503 and (relay := state.get("relay")):
+                    if free_unplayed(relay, log, quiet=asked_free):
+                        refused_since = time.time()     # give Dispatcharr its full time again
+                    asked_free = True
             except (OSError, http.client.HTTPException) as e:
                 why = str(e) or e.__class__.__name__
             finally:
@@ -1096,6 +1159,7 @@ def relay_stream(handler, channel_id):
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     stop, state = threading.Event(), {}
     relay = Relay(channel_id, proc, stop)
+    state["relay"] = relay
     with RELAYS_LOCK:
         RELAYS.add(relay)
     threading.Thread(target=feed_ffmpeg, args=(channel_id, proc, stop, state), daemon=True).start()
