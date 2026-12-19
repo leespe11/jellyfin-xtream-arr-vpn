@@ -915,6 +915,7 @@ class Refused(OSError):
 
 
 START_BURST = 2             # seconds sent at once when playback starts (FFmpeg probes it)
+START_BURST_MAX = 6         # up to this many when the provider's replay leaves more than BUFFER spare
 MAX_CUSHION = 60            # seconds of cushion kept at most; beyond it, sent at once
 QUEUE_LIMIT = 96 << 20      # bytes of cushion kept at most
 
@@ -929,7 +930,11 @@ class Pacer:
     the burst fills it up again.
 
     Playback starts once BUFFER seconds are queued, which is at once when the provider
-    sends such a burst on connecting, or after BUFFER seconds otherwise."""
+    sends such a burst on connecting, or after BUFFER seconds otherwise. Playback starts
+    with START_BURST seconds sent at once, so FFmpeg and Jellyfin get their first
+    segment without waiting in real time. When the burst leaves more than BUFFER
+    seconds queued, the spare is sent at once as well, up to START_BURST_MAX. The
+    cushion kept is never less than BUFFER seconds because of it."""
 
     def __init__(self, stdin, stop, log):
         self.stdin, self.stop, self.log = stdin, stop, log
@@ -965,6 +970,7 @@ class Pacer:
         anchor = None               # (wall clock, picture time) that playback is paced from
         sent = None                 # time of the last picture sent
         waiting_since = None        # the cushion ran out at this wall clock time
+        burst = START_BURST         # seconds the player is let run ahead of the clock
         opened = time.monotonic()
         try:
             while True:
@@ -991,10 +997,12 @@ class Pacer:
                 if dts is not None and BUFFER > 0:
                     now = time.monotonic()
                     if anchor is None:
-                        self.log(f"playing with a {cushion:.0f} s cushion")
-                        anchor = (now - START_BURST, dts)
+                        burst = min(START_BURST_MAX, max(START_BURST, cushion - BUFFER))
+                        self.log(f"playing with a {cushion:.0f} s cushion after {now - opened:.1f} s"
+                                 f" ({burst:.0f} s sent at once)")
+                        anchor = (now - burst, dts)
                     due = anchor[0] + ticks_between(anchor[1], dts) / 90000
-                    if due < now - START_BURST - 1 or due > now + 5 or full:
+                    if due < now - burst - 1 or due > now + 5 or full:
                         anchor, due = (now, dts), now   # after running dry, a jump, or too much queued
                     if due > now and self.stop.wait(due - now):
                         return
