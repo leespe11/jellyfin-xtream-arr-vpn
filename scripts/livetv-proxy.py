@@ -924,12 +924,20 @@ _free_jf = None
 _free_lock = threading.Lock()
 
 
+def _close_quietly(source_id):
+    """Tells Jellyfin a stream cut here is closed; it notices the cut anyway."""
+    try:
+        Jellyfin().close(source_id)
+    except Exception:
+        pass
+
+
 def free_unplayed(me, log, quiet):
     """Dispatcharr refused channel `me` (HTTP 503). On a channel change that's the
     provider's one connection still held by the channel the player just left: Jellyfin
     keeps it open until the new one plays, and the new one can't play until it's free.
-    Closes the other streams here that nobody plays in Jellyfin (in Jellyfin, then cut
-    here at once), so the next ask gets the connection. A stream younger than
+    Cuts the other streams here that nobody plays in Jellyfin (and tells Jellyfin they're
+    closed), so the next ask gets the connection. A stream younger than
     SWITCH_GRACE is left alone (its player may not show it as played yet), and so is
     everything when Jellyfin can't tell what's played. Returns True when one was cut."""
     global _free_jf
@@ -960,11 +968,8 @@ def free_unplayed(me, log, quiet):
                     log(f"Dispatcharr is busy; channel {r.channel_id} is still played in Jellyfin, leaving it")
                 continue
             log(f"Dispatcharr is busy; freeing channel {r.channel_id}, which nobody plays in Jellyfin")
-            try:
-                _free_jf.close(r.source_id)
-            except Exception as e:
-                log(f"Jellyfin didn't close channel {r.channel_id} ({e}); cutting it off anyway")
-            r.cut_off()
+            r.cut_off()     # first: Jellyfin's close can wait until the stream has ended
+            threading.Thread(target=_close_quietly, args=(r.source_id,), daemon=True).start()
             freed = True
         return freed
 
@@ -1001,12 +1006,15 @@ class Pacer:
         self.queue = collections.deque()    # (data, output time of its first picture or None)
         self.size = 0
         self.first = self.newest = None     # times of the first and newest picture queued
+        self.first_at = None                # wall clock time the first data was queued
         self.cond = threading.Condition()
         self.ended = self.gone = False
 
     def put(self, data, dts):
         with self.cond:
             self.queue.append((data, dts))
+            if self.first_at is None:
+                self.first_at = time.monotonic()
             self.size += len(data)
             if dts is not None:
                 self.newest = dts
@@ -1042,7 +1050,7 @@ class Pacer:
                     if self.stop.is_set() or not self.queue:
                         return
                     if anchor is None and BUFFER > 0 and not self.ended \
-                            and self._cushion(self.first) < BUFFER and time.monotonic() - opened < BUFFER:
+                            and self._cushion(self.first) < BUFFER and time.monotonic() - self.first_at < BUFFER:
                         self.cond.wait(0.2)         # building the cushion before playback starts
                         continue
                     data, dts = self.queue.popleft()
@@ -1112,6 +1120,10 @@ def feed_ffmpeg(channel_id, proc, stop, state):
                 connections += 1
                 if connections > 1:
                     log("got the channel from Dispatcharr again")
+                elif relay := state.get("relay"):
+                    # The grace periods (idle check, SWITCH_GRACE) count from here: time
+                    # spent being refused doesn't count against a channel yet to play.
+                    relay.started = relay.watched_at = time.time()
                 skipper.new_connection()
                 while chunk := resp.read1(65536):
                     if data := skipper.feed(chunk):
