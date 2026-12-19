@@ -1164,7 +1164,10 @@ def relay_stream(handler, channel_id):
     cmd = ["ffmpeg", "-hide_banner", "-nostats", "-loglevel", "warning",
            "-fflags", "+genpts+discardcorrupt",
            "-dts_delta_threshold", "1",                    # close forward gaps over 1 s too (default 10)
-           "-analyzeduration", "1000000", "-probesize", "2000000",  # start within ~1 s
+           # Long enough to find audio that starts late after a reconnect (1 s / 2 MB
+           # wasn't: "could not find codec parameters", the stream ends). It costs no
+           # wait: the START_BURST seconds sent at once are already there to probe.
+           "-analyzeduration", "3000000", "-probesize", "5000000",
            "-f", "mpegts", "-i", "pipe:0",
            "-map", "0", "-c", "copy",
            "-mpegts_flags", "+resend_headers", "-f", "mpegts", "pipe:1"]
