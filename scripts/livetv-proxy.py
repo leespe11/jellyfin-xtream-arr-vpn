@@ -261,9 +261,11 @@ def fix_guide(epg):
 # --- MPEG-TS replay skipping -------------------------------------------------------
 TS = 188
 VIDEO_TYPES = {0x01, 0x02, 0x10, 0x1B, 0x24}   # MPEG-1/2, MPEG-4, H.264, HEVC
-HOLD_LIMIT = 16 << 20      # stop holding back after a reconnect beyond this much
-MAX_SKIP = 900             # most pictures dropped per reconnect: 15-37 s (a replay is ~10 s;
-                           # a looping slate repeats the same pictures and mustn't stall)
+HOLD_LIMIT = 96 << 20      # stop holding back after a reconnect beyond this much (it has to
+                           # fit the whole replay: ~30 s, at 20 Mbit/s that's 75 MB)
+MAX_SKIP = 60              # most seconds of pictures dropped per reconnect. In seconds, as a
+                           # number of pictures is half as long at 60 fps as at 30. A replay
+                           # is ~30 s, and a provider attempt that dies during it adds its own
 SENT_FRAMES = 18000        # pictures remembered (~10 min at 30 fps)
 IDR = re.compile(rb"\x00\x00\x01(?:[\x25\x45\x65]|[\x26\x28]\x01)")  # H.264 / HEVC IDR
 
@@ -700,11 +702,12 @@ class ReplaySkipper:
             return
         n = self.where.get(h)
         known = n is not None and n >= self.count - len(self.frames)
+        too_long = self.skipped * self.frame_ticks >= MAX_SKIP * 90000
         if self.expect == self.count:               # the replay has caught up: this is new
             self._carry_on(at, h, dts, self._offset(dts, 1), out, "right after the last picture sent")
-        elif known and self.skipped < MAX_SKIP:     # sent already: part of the replay
+        elif known and not too_long:                # sent already: part of the replay
             self.expect, self.skipped = n + 1, self.skipped + 1
-        elif key or self.skipped >= MAX_SKIP:
+        elif key or too_long:
             how = "at a keyframe (the replay didn't reach back far enough)" if not known \
                 else "after too long a replay (a still image?)"
             self._carry_on(at, h, dts, None, out, how)
