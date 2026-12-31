@@ -438,6 +438,9 @@ and **Shows** libraries; your own downloads are in **Movies Local** and **Shows 
   not the provider, so Live TV and movies share Dispatcharr's connection limit.
 - The provider's title tags are removed by the plugin's **Custom Title Removal Terms**
   (Provider tab).
+- Subtitles inside the provider's files are hidden in these two libraries (**Disable
+  different types of embedded subtitles: Allow None**). To show one, Jellyfin first reads the
+  whole movie, which holds the provider connection. Separately downloaded subtitles work.
 
 **Seerr sees them as available (`seerr-patch.sh`):** Seerr only marks a title available
 when Jellyfin reports its video resolution, which Jellyfin doesn't read from STRM files
