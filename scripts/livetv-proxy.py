@@ -10,7 +10,10 @@
              and from every programme title (Dispatcharr's 24/7 dummy programmes
              are titled with the channel name). Where a programme's description
              mentions its channel's full original name ("...on US: FAMILY GUY 4K"),
-             that is swapped for the cleaned name. Nothing else is changed or added.
+             that is swapped for the cleaned name. Programmes also get a category from
+             their channel's Dispatcharr group (CATEGORIES), on top of any they already
+             have: Jellyfin fills its Sports, Movies, News and Kids sections from these,
+             and doesn't look at the group itself. Nothing else is changed or added.
 /stream/<id> A channel's video, from Dispatcharr's /proxy/ts/stream/<id>, passed through
              FFmpeg (video and audio copied, not re-encoded) on one continuous clock.
              When the provider drops a stream, Dispatcharr reconnects, but the provider
@@ -68,6 +71,11 @@ Environment:
   SORT_BY         name (default): by cleaned channel name; group: by Dispatcharr channel
                   group, then name; dispatcharr: keep Dispatcharr's own channel order
   SORT_ORDER      asc (default) or desc
+  CATEGORIES      guide categories by channel group: Category=word,word;Category=word
+                  (default none). Every category with a word found anywhere in the group's
+                  name is added: with Sports=sport,nhl the group "CA| SPORTS EN" gets
+                  Sports. Ignores case. The category has to be one of those in Jellyfin's
+                  guide provider settings (Dashboard -> Live TV)
   TIMESTAMP_FIX   1 (default) to send streams through /stream/<id>, 0 for straight to Dispatcharr
   BUFFER          seconds of cushion to build before a channel starts playing (default 8;
                   0 = no cushion, send everything as it arrives)
@@ -123,6 +131,7 @@ JELLYFIN_PASSWORD = os.environ.get("JELLYFIN_PASSWORD", "")
 SORT_BY = os.environ.get("SORT_BY", "name").strip().lower() or "name"
 SORT_DESC = os.environ.get("SORT_ORDER", "asc").strip().lower() == "desc"
 GROUP_TITLE = re.compile(r'\sgroup-title="([^"]*)"')
+TVG_ID = re.compile(r'\stvg-id="([^"]*)"')
 CHNO_VALUE = re.compile(r'\stvg-chno="([^"]*)"')
 
 
@@ -134,6 +143,19 @@ def tag_list(var):
 
 PREFIXES = tag_list("STRIP_PREFIXES")
 SUFFIXES = tag_list("STRIP_SUFFIXES")
+
+
+def category_words(text):
+    """'Sports=sport,nhl;News=news' -> {'Sports': ['sport', 'nhl'], 'News': ['news']}"""
+    rules = {}
+    for rule in text.split(";"):
+        category, _, words = rule.partition("=")
+        if category.strip() and (words := [w.strip().lower() for w in words.split(",") if w.strip()]):
+            rules[category.strip()] = words
+    return rules
+
+
+CATEGORIES = category_words(os.environ.get("CATEGORIES", ""))
 SEPARATORS = " :|-"  # cleaned off whatever is left next to a removed tag
 
 TVG_NAME = re.compile(r'(\stvg-name=")([^"]*)(")')
@@ -142,6 +164,7 @@ EXTINF = re.compile(r"^(#EXTINF:-?\d+)")
 GUIDE_NAME = re.compile(r"(<(display-name|title)\b[^>]*>)([^<]*)(</\2>)")  # channel names + programme titles
 CHANNEL = re.compile(r'<channel\b[^>]*\bid="([^"]+)"[^>]*>\s*<display-name[^>]*>([^<]*)</display-name>')
 PROGRAMME = re.compile(r'(<programme\b[^>]*\bchannel="([^"]+)"[^>]*>)(.*?)(</programme>)', re.S)
+CATEGORY = re.compile(r"<category\b[^>]*>([^<]*)</category>")
 DESC = re.compile(r"(<desc\b[^>]*>)([^<]*)(</desc>)")
 LEADING_NUMBER = re.compile(r"^([+-]?[\d.,]+) ")  # "60 MINUTES", "84. VOX"
 STREAM_URL = re.compile(r"^\s*https?://[^/]+/proxy/ts/stream/([A-Za-z0-9-]+)\s*$")  # Dispatcharr's
@@ -237,7 +260,34 @@ def fix_playlist(m3u):
     return "\n".join(out) + "\n", len(entries)
 
 
-def fix_guide(epg):
+def channel_categories(m3u):
+    """Guide channel id (tvg-id) -> the categories its group gets."""
+    found = {}
+    for line in m3u.splitlines():
+        if not line.startswith("#EXTINF"):
+            continue
+        attrs, _ = split_extinf(line)
+        cid, group = TVG_ID.search(attrs), GROUP_TITLE.search(attrs)
+        if cid and group:
+            name = html.unescape(group.group(1)).lower()
+            if categories := [c for c, words in CATEGORIES.items() if any(w in name for w in words)]:
+                found[html.unescape(cid.group(1))] = categories
+    return found
+
+
+def guide_categories():
+    """channel_categories from Dispatcharr's playlist; none if it can't be read, as a guide
+    without categories beats no guide."""
+    if not CATEGORIES:
+        return {}
+    try:
+        return channel_categories(fetch(SOURCE_M3U))
+    except Exception as e:
+        print(f"guide: no categories, could not read the playlist: {e}", flush=True)
+        return {}
+
+
+def fix_guide(epg, categories):
     # Channel id -> (original name, cleaned name), for channels whose name changes.
     renames = {}
     for cid, raw in CHANNEL.findall(epg):
@@ -246,11 +296,14 @@ def fix_guide(epg):
             renames[cid] = (old, new)
 
     def fix_programme(m):
-        if m.group(2) not in renames:
-            return m.group(0)
-        old, new = renames[m.group(2)]
-        body = DESC.sub(lambda d: d.group(1) + escape(html.unescape(d.group(2)).replace(old, new)) + d.group(3),
-                        m.group(3))
+        body = m.group(3)
+        if m.group(2) in renames:
+            old, new = renames[m.group(2)]
+            body = DESC.sub(lambda d: d.group(1) + escape(html.unescape(d.group(2)).replace(old, new)) + d.group(3),
+                            body)
+        if add := categories.get(html.unescape(m.group(2))):
+            have = {html.unescape(c).strip().lower() for c in CATEGORY.findall(body)}
+            body += "".join(f"<category>{escape(c)}</category>" for c in add if c.lower() not in have)
         return m.group(1) + body + m.group(4)
 
     epg = PROGRAMME.sub(fix_programme, epg)
@@ -1228,9 +1281,10 @@ class Handler(BaseHTTPRequestHandler):
                 ctype = "audio/x-mpegurl; charset=utf-8"
                 print(f"playlist: {count} channels", flush=True)
             elif path == "/Epg.xml":
-                body = fix_guide(fetch(SOURCE_EPG))
+                categories = guide_categories()
+                body = fix_guide(fetch(SOURCE_EPG), categories)
                 ctype = "application/xml; charset=utf-8"
-                print("guide: served", flush=True)
+                print(f"guide: served, {len(categories)} channels with a category from their group", flush=True)
             else:
                 self.send_error(404)
                 return
