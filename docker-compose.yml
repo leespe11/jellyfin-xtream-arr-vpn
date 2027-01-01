@@ -367,7 +367,8 @@ services:
       STRIP_SUFFIXES: "${LIVETV_STRIP_SUFFIXES-4K,FHD,HD,ᴿᴬᵂ}"
       SORT_BY: "${LIVETV_SORT_BY:-name}"
       SORT_ORDER: "${LIVETV_SORT_ORDER:-asc}"
-      CATEGORIES: "${LIVETV_CATEGORIES-Sports=sport,nhl,nba,mlb,nfl;Movie=movie;News=news;Kids=kids,children}"   # guide category by Dispatcharr group; empty = none
+      CATEGORIES: "${LIVETV_CATEGORIES-Sports=sport,nhl,nba,mlb,nfl;Movie=movie;News=news;Kids=kids,children;Series=24/7,cinema tv shows,roku,tubi}"   # guide category by Dispatcharr group; empty = none
+      TITLE_CATEGORIES: "${LIVETV_TITLE_CATEGORIES-News=news}"   # ...and by programme title; empty = none
       TIMESTAMP_FIX: "${LIVETV_TIMESTAMP_FIX:-1}"   # 0 = streams go straight to Dispatcharr (see scripts/livetv-proxy.py)
       BUFFER: "${LIVETV_BUFFER:-8}"                 # seconds of cushion against the provider's drops; 0 = none
       START_BURST: "${LIVETV_START_BURST:-2}"       # seconds of that cushion sent at once on start; more = faster start

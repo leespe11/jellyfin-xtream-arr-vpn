@@ -13,7 +13,11 @@
              that is swapped for the cleaned name. Programmes also get a category from
              their channel's Dispatcharr group (CATEGORIES), on top of any they already
              have: Jellyfin fills its Sports, Movies, News and Kids sections from these,
-             and doesn't look at the group itself. Nothing else is changed or added.
+             and doesn't look at the group itself. Words in a programme's own title can
+             give it a category too (TITLE_CATEGORIES), e.g. the newscasts on a general
+             channel. Series is different: Jellyfin has no category for it and counts a
+             programme with an episode title as a series, so programmes without one get
+             "24/7" as theirs. Nothing else is changed or added.
 /stream/<id> A channel's video, from Dispatcharr's /proxy/ts/stream/<id>, passed through
              FFmpeg (video and audio copied, not re-encoded) on one continuous clock.
              When the provider drops a stream, Dispatcharr reconnects, but the provider
@@ -74,8 +78,9 @@ Environment:
   CATEGORIES      guide categories by channel group: Category=word,word;Category=word
                   (default none). Every category with a word found anywhere in the group's
                   name is added: with Sports=sport,nhl the group "CA| SPORTS EN" gets
-                  Sports. Ignores case. The category has to be one of those in Jellyfin's
-                  guide provider settings (Dashboard -> Live TV)
+                  Sports. Ignores case. The category has to be Series or one of those in
+                  Jellyfin's guide provider settings (Dashboard -> Live TV)
+  TITLE_CATEGORIES  the same, by words in the programme's title (default none)
   TIMESTAMP_FIX   1 (default) to send streams through /stream/<id>, 0 for straight to Dispatcharr
   BUFFER          seconds of cushion to build before a channel starts playing (default 8;
                   0 = no cushion, send everything as it arrives)
@@ -156,6 +161,14 @@ def category_words(text):
 
 
 CATEGORIES = category_words(os.environ.get("CATEGORIES", ""))
+TITLE_CATEGORIES = category_words(os.environ.get("TITLE_CATEGORIES", ""))
+SERIES_EPISODE = "24/7"  # episode title that makes Jellyfin count a programme as a series
+
+
+def matching(rules, text):
+    """The categories with a word found anywhere in the text."""
+    text = text.lower()
+    return [c for c, words in rules.items() if any(w in text for w in words)]
 SEPARATORS = " :|-"  # cleaned off whatever is left next to a removed tag
 
 TVG_NAME = re.compile(r'(\stvg-name=")([^"]*)(")')
@@ -164,6 +177,8 @@ EXTINF = re.compile(r"^(#EXTINF:-?\d+)")
 GUIDE_NAME = re.compile(r"(<(display-name|title)\b[^>]*>)([^<]*)(</\2>)")  # channel names + programme titles
 CHANNEL = re.compile(r'<channel\b[^>]*\bid="([^"]+)"[^>]*>\s*<display-name[^>]*>([^<]*)</display-name>')
 PROGRAMME = re.compile(r'(<programme\b[^>]*\bchannel="([^"]+)"[^>]*>)(.*?)(</programme>)', re.S)
+TITLE = re.compile(r"<title\b[^>]*>([^<]*)</title>")
+SUB_TITLE = re.compile(r"<sub-title\b")
 CATEGORY = re.compile(r"<category\b[^>]*>([^<]*)</category>")
 DESC = re.compile(r"(<desc\b[^>]*>)([^<]*)(</desc>)")
 LEADING_NUMBER = re.compile(r"^([+-]?[\d.,]+) ")  # "60 MINUTES", "84. VOX"
@@ -269,8 +284,7 @@ def channel_categories(m3u):
         attrs, _ = split_extinf(line)
         cid, group = TVG_ID.search(attrs), GROUP_TITLE.search(attrs)
         if cid and group:
-            name = html.unescape(group.group(1)).lower()
-            if categories := [c for c, words in CATEGORIES.items() if any(w in name for w in words)]:
+            if categories := matching(CATEGORIES, html.unescape(group.group(1))):
                 found[html.unescape(cid.group(1))] = categories
     return found
 
@@ -287,6 +301,22 @@ def guide_categories():
         return {}
 
 
+def add_categories(body, categories):
+    """A programme's XML with these categories and the ones its title gives."""
+    title = TITLE.search(body)
+    if title:
+        categories = categories + matching(TITLE_CATEGORIES, html.unescape(title.group(1)))
+    have = {html.unescape(c).strip().lower() for c in CATEGORY.findall(body)}
+    for category in categories:
+        if category.lower() == "series":
+            if title and not SUB_TITLE.search(body):
+                body = body[:title.end()] + f"<sub-title>{SERIES_EPISODE}</sub-title>" + body[title.end():]
+        elif category.lower() not in have:
+            have.add(category.lower())
+            body += f"<category>{escape(category)}</category>"
+    return body
+
+
 def fix_guide(epg, categories):
     # Channel id -> (original name, cleaned name), for channels whose name changes.
     renames = {}
@@ -301,9 +331,7 @@ def fix_guide(epg, categories):
             old, new = renames[m.group(2)]
             body = DESC.sub(lambda d: d.group(1) + escape(html.unescape(d.group(2)).replace(old, new)) + d.group(3),
                             body)
-        if add := categories.get(html.unescape(m.group(2))):
-            have = {html.unescape(c).strip().lower() for c in CATEGORY.findall(body)}
-            body += "".join(f"<category>{escape(c)}</category>" for c in add if c.lower() not in have)
+        body = add_categories(body, categories.get(html.unescape(m.group(2)), []))
         return m.group(1) + body + m.group(4)
 
     epg = PROGRAMME.sub(fix_programme, epg)

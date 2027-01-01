@@ -49,8 +49,8 @@ settings in `.env`.
   `FHD`), sorts the channels (by name, group or Dispatcharr's order, ascending or
   descending) and numbers them 1..N.
 - It gives programmes a category from their channel's Dispatcharr group
-  (`LIVETV_CATEGORIES`), so Jellyfin and its apps can filter the guide by Sports,
-  Movies, News and Kids.
+  (`LIVETV_CATEGORIES`) or from words in their title (`LIVETV_TITLE_CATEGORIES`), so
+  Jellyfin and its apps can filter the guide by Sports, Movies, News, Kids and Series.
 - It also smooths over the provider's drops. When the provider drops a stream and
   Dispatcharr reconnects, the provider replays the last ~30 s, which makes players
   freeze, loop the audio, lose sync or kick you back to the guide; the proxy cuts the
@@ -287,7 +287,8 @@ All in `.env`; `.env.example` explains each one. The ones you're most likely to 
 | `LIVETV_SORT_BY` | `name` | `name`, `group` or `dispatcharr` |
 | `LIVETV_SORT_ORDER` | `asc` | `asc` or `desc` |
 | `LIVETV_STRIP_PREFIXES` / `_SUFFIXES` | provider tags | Removed from channel names and guide titles |
-| `LIVETV_CATEGORIES` | `Sports=sport,nhl,nba,mlb,nfl;Movie=movie;News=news;Kids=kids,children` | Guide category for channels whose Dispatcharr group has one of the words in its name; empty = none |
+| `LIVETV_CATEGORIES` | `Sports=sport,nhl,nba,mlb,nfl;Movie=movie;News=news;Kids=kids,children;Series=24/7,cinema tv shows,roku,tubi` | Guide category for channels whose Dispatcharr group has one of the words in its name; empty = none |
+| `LIVETV_TITLE_CATEGORIES` | `News=news` | The same for programmes with one of the words in their title |
 | `LIVETV_BUFFER` | `8` | Seconds of cushion built before a channel plays, so it plays on through the provider's drops; `0` = none |
 | `LIVETV_START_BURST` | `2` | Seconds of that cushion sent at once when a channel starts, so Jellyfin starts sooner; the rest stays as cushion |
 | `LIVETV_IDLE_AFTER` | `20` | Seconds before a channel nobody is playing in Jellyfin is closed; `0` = never |
