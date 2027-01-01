@@ -51,6 +51,11 @@
              A new stream gets IDLE_AFTER seconds before it has to show up as played.
              This is skipped while Jellyfin is recording, and whenever Jellyfin can't
              be asked.
+             On a channel change Jellyfin opens the new channel before closing the old
+             one, and with one provider connection Dispatcharr refuses the new one
+             (HTTP 503) while the old one holds it. So on a 503 the proxy asks Jellyfin
+             at once, and closes the other channels nobody plays (older than 10 s),
+             instead of waiting out REFUSED_FOR.
              The playlist's stream addresses point here when TIMESTAMP_FIX is on and
              FFmpeg is installed; otherwise at Dispatcharr.
 
@@ -66,6 +71,9 @@ Environment:
   TIMESTAMP_FIX   1 (default) to send streams through /stream/<id>, 0 for straight to Dispatcharr
   BUFFER          seconds of cushion to build before a channel starts playing (default 8;
                   0 = no cushion, send everything as it arrives)
+  START_BURST     seconds sent at once when a channel starts playing, taken from the
+                  cushion (default 2). More gets Jellyfin's first segments out sooner;
+                  what's sent early leaves the proxy's cushion for Jellyfin's buffer
   RESTART_FOR     seconds to keep asking Dispatcharr for a channel it gave up on (default 60)
   REFUSED_FOR     seconds of Dispatcharr refusing a channel (HTTP 503) before giving up (default 10)
   IDLE_AFTER      seconds a channel nobody is playing in Jellyfin stays open (default 20; 0 = off)
@@ -107,6 +115,7 @@ REFUSED_FOR = int(os.environ.get("REFUSED_FOR", "10"))
 IDLE_AFTER = int(os.environ.get("IDLE_AFTER", "20"))
 CHECK_EVERY = max(1, int(os.environ.get("CHECK_EVERY", "5")))
 BUFFER = max(0.0, float(os.environ.get("BUFFER", "8") or 0))
+START_BURST = max(0.0, float(os.environ.get("START_BURST", "2") or 0))
 JELLYFIN_URL = os.environ.get("JELLYFIN_URL", "http://localhost:8096").rstrip("/")
 JELLYFIN_API_KEY = os.environ.get("JELLYFIN_API_KEY", "").strip()
 JELLYFIN_USER = os.environ.get("JELLYFIN_USER", "").strip()
@@ -252,9 +261,11 @@ def fix_guide(epg):
 # --- MPEG-TS replay skipping -------------------------------------------------------
 TS = 188
 VIDEO_TYPES = {0x01, 0x02, 0x10, 0x1B, 0x24}   # MPEG-1/2, MPEG-4, H.264, HEVC
-HOLD_LIMIT = 16 << 20      # stop holding back after a reconnect beyond this much
-MAX_SKIP = 900             # most pictures dropped per reconnect: 15-37 s (a replay is ~10 s;
-                           # a looping slate repeats the same pictures and mustn't stall)
+HOLD_LIMIT = 96 << 20      # stop holding back after a reconnect beyond this much (it has to
+                           # fit the whole replay: ~30 s, at 20 Mbit/s that's 75 MB)
+MAX_SKIP = 60              # most seconds of pictures dropped per reconnect. In seconds, as a
+                           # number of pictures is half as long at 60 fps as at 30. A replay
+                           # is ~30 s, and a provider attempt that dies during it adds its own
 SENT_FRAMES = 18000        # pictures remembered (~10 min at 30 fps)
 IDR = re.compile(rb"\x00\x00\x01(?:[\x25\x45\x65]|[\x26\x28]\x01)")  # H.264 / HEVC IDR
 
@@ -691,11 +702,12 @@ class ReplaySkipper:
             return
         n = self.where.get(h)
         known = n is not None and n >= self.count - len(self.frames)
+        too_long = self.skipped * self.frame_ticks >= MAX_SKIP * 90000
         if self.expect == self.count:               # the replay has caught up: this is new
             self._carry_on(at, h, dts, self._offset(dts, 1), out, "right after the last picture sent")
-        elif known and self.skipped < MAX_SKIP:     # sent already: part of the replay
+        elif known and not too_long:                # sent already: part of the replay
             self.expect, self.skipped = n + 1, self.skipped + 1
-        elif key or self.skipped >= MAX_SKIP:
+        elif key or too_long:
             how = "at a keyframe (the replay didn't reach back far enough)" if not known \
                 else "after too long a replay (a still image?)"
             self._carry_on(at, h, dts, None, out, how)
@@ -863,7 +875,8 @@ class Relay:
     def __init__(self, channel_id, proc, stop):
         self.channel_id, self.proc, self.stop = channel_id, proc, stop
         self.source_id = jellyfin_id(proxy_url(channel_id))
-        self.watched_at, self.close_asked, self.cut = time.time(), None, False
+        self.started = time.time()
+        self.watched_at, self.close_asked, self.cut = self.started, None, False
 
     def cut_off(self):
         self.cut = True
@@ -909,12 +922,69 @@ def watch_viewers():
                 r.cut_off()
 
 
+SWITCH_GRACE = 10          # seconds a new stream gets before it has to show up as played
+_free_jf = None
+_free_lock = threading.Lock()
+
+
+def _close_quietly(source_id):
+    """Tells Jellyfin a stream cut here is closed; it notices the cut anyway."""
+    try:
+        Jellyfin().close(source_id)
+    except Exception:
+        pass
+
+
+def free_unplayed(me, log, quiet):
+    """Dispatcharr refused channel `me` (HTTP 503). On a channel change that's the
+    provider's one connection still held by the channel the player just left: Jellyfin
+    keeps it open until the new one plays, and the new one can't play until it's free.
+    Cuts the other streams here that nobody plays in Jellyfin (and tells Jellyfin they're
+    closed), so the next ask gets the connection. A stream younger than
+    SWITCH_GRACE is left alone (its player may not show it as played yet), and so is
+    everything when Jellyfin can't tell what's played. Returns True when one was cut."""
+    global _free_jf
+    if IDLE_AFTER <= 0:
+        return False
+    with _free_lock:
+        if _free_jf is None:
+            _free_jf = Jellyfin()
+        if not _free_jf.usable:
+            return False
+        now = time.time()
+        with RELAYS_LOCK:
+            others = [r for r in RELAYS if r is not me and not r.cut and now - r.started >= SWITCH_GRACE]
+        if not others:
+            return False
+        try:
+            watching, why = _free_jf.watching({r.source_id for r in others} | {me.source_id})
+        except Exception as e:
+            watching, why = None, f"can't ask Jellyfin ({e})"
+        if watching is None:
+            if not quiet:
+                log(f"Dispatcharr is busy; not freeing another channel: {why}")
+            return False
+        freed = False
+        for r in others:
+            if r.source_id in watching:
+                if not quiet:
+                    log(f"Dispatcharr is busy; channel {r.channel_id} is still played in Jellyfin, leaving it")
+                continue
+            log(f"Dispatcharr is busy; freeing channel {r.channel_id}, which nobody plays in Jellyfin")
+            r.cut_off()     # first: Jellyfin's close can wait until the stream has ended
+            threading.Thread(target=_close_quietly, args=(r.source_id,), daemon=True).start()
+            freed = True
+        return freed
+
+
 # --- /stream/<id> ------------------------------------------------------------------
 class Refused(OSError):
-    pass
+    def __init__(self, status):
+        super().__init__(f"Dispatcharr answered HTTP {status}")
+        self.status = status
 
 
-START_BURST = 2             # seconds sent at once when playback starts (FFmpeg probes it)
+START_BURST_MAX = max(6.0, START_BURST)    # sent at once at most, when the replay leaves more than BUFFER spare
 MAX_CUSHION = 60            # seconds of cushion kept at most; beyond it, sent at once
 QUEUE_LIMIT = 96 << 20      # bytes of cushion kept at most
 
@@ -929,19 +999,25 @@ class Pacer:
     the burst fills it up again.
 
     Playback starts once BUFFER seconds are queued, which is at once when the provider
-    sends such a burst on connecting, or after BUFFER seconds otherwise."""
+    sends such a burst on connecting, or after BUFFER seconds otherwise. Playback starts
+    with START_BURST seconds sent at once, so FFmpeg and Jellyfin get their first
+    segment without waiting in real time. When the burst leaves more than BUFFER
+    seconds queued, the spare is sent at once as well, up to START_BURST_MAX."""
 
     def __init__(self, stdin, stop, log):
         self.stdin, self.stop, self.log = stdin, stop, log
         self.queue = collections.deque()    # (data, output time of its first picture or None)
         self.size = 0
         self.first = self.newest = None     # times of the first and newest picture queued
+        self.first_at = None                # wall clock time the first data was queued
         self.cond = threading.Condition()
         self.ended = self.gone = False
 
     def put(self, data, dts):
         with self.cond:
             self.queue.append((data, dts))
+            if self.first_at is None:
+                self.first_at = time.monotonic()
             self.size += len(data)
             if dts is not None:
                 self.newest = dts
@@ -965,6 +1041,7 @@ class Pacer:
         anchor = None               # (wall clock, picture time) that playback is paced from
         sent = None                 # time of the last picture sent
         waiting_since = None        # the cushion ran out at this wall clock time
+        burst = START_BURST         # seconds the player is let run ahead of the clock
         opened = time.monotonic()
         try:
             while True:
@@ -976,7 +1053,7 @@ class Pacer:
                     if self.stop.is_set() or not self.queue:
                         return
                     if anchor is None and BUFFER > 0 and not self.ended \
-                            and self._cushion(self.first) < BUFFER and time.monotonic() - opened < BUFFER:
+                            and self._cushion(self.first) < BUFFER and time.monotonic() - self.first_at < BUFFER:
                         self.cond.wait(0.2)         # building the cushion before playback starts
                         continue
                     data, dts = self.queue.popleft()
@@ -991,10 +1068,12 @@ class Pacer:
                 if dts is not None and BUFFER > 0:
                     now = time.monotonic()
                     if anchor is None:
-                        self.log(f"playing with a {cushion:.0f} s cushion")
-                        anchor = (now - START_BURST, dts)
+                        burst = min(cushion, max(START_BURST, min(START_BURST_MAX, cushion - BUFFER)))
+                        self.log(f"playing with a {cushion:.0f} s cushion after {now - opened:.1f} s"
+                                 f" ({burst:.0f} s sent at once)")
+                        anchor = (now - burst, dts)
                     due = anchor[0] + ticks_between(anchor[1], dts) / 90000
-                    if due < now - START_BURST - 1 or due > now + 5 or full:
+                    if due < now - burst - 1 or due > now + 5 or full:
                         anchor, due = (now, dts), now   # after running dry, a jump, or too much queued
                     if due > now and self.stop.wait(due - now):
                         return
@@ -1016,7 +1095,8 @@ def feed_ffmpeg(channel_id, proc, stop, state):
     the channel again (a fresh provider connection) until RESTART_FOR seconds pass
     without any new picture (replayed data doesn't count). Gives up sooner when
     Dispatcharr refuses the channel: at once if it doesn't know it (404), after
-    REFUSED_FOR seconds of 503 (the channel was stopped in Dispatcharr's web UI)."""
+    REFUSED_FOR seconds of 503 (the channel was stopped in Dispatcharr's web UI). On a
+    503, first frees a channel nobody plays any more (see free_unplayed)."""
     def log(msg):
         print(f"stream {channel_id}: {msg}", flush=True)
 
@@ -1024,7 +1104,7 @@ def feed_ffmpeg(channel_id, proc, stop, state):
     pacer = Pacer(proc.stdin, stop, log)
     threading.Thread(target=pacer.run, daemon=True).start()
     host = urlsplit(DISPATCHARR)
-    last_data, connections, refused_since = time.time(), 0, None
+    last_data, connections, refused_since, asked_free = time.time(), 0, None, False
     try:
         while not stop.is_set():
             why = "Dispatcharr ended the stream"
@@ -1038,11 +1118,15 @@ def feed_ffmpeg(channel_id, proc, stop, state):
                     log("Dispatcharr doesn't know this channel (HTTP 404); giving up")
                     return
                 if resp.status != 200:
-                    raise Refused(f"Dispatcharr answered HTTP {resp.status}")
+                    raise Refused(resp.status)
                 refused_since = None
                 connections += 1
                 if connections > 1:
                     log("got the channel from Dispatcharr again")
+                elif relay := state.get("relay"):
+                    # The grace periods (idle check, SWITCH_GRACE) count from here: time
+                    # spent being refused doesn't count against a channel yet to play.
+                    relay.started = relay.watched_at = time.time()
                 skipper.new_connection()
                 while chunk := resp.read1(65536):
                     if data := skipper.feed(chunk):
@@ -1053,6 +1137,10 @@ def feed_ffmpeg(channel_id, proc, stop, state):
             except Refused as e:
                 why = str(e)
                 refused_since = refused_since or time.time()
+                if e.status == 503 and (relay := state.get("relay")):
+                    if free_unplayed(relay, log, quiet=asked_free):
+                        refused_since = time.time()     # give Dispatcharr its full time again
+                    asked_free = True
             except (OSError, http.client.HTTPException) as e:
                 why = str(e) or e.__class__.__name__
             finally:
@@ -1079,13 +1167,17 @@ def relay_stream(handler, channel_id):
     cmd = ["ffmpeg", "-hide_banner", "-nostats", "-loglevel", "warning",
            "-fflags", "+genpts+discardcorrupt",
            "-dts_delta_threshold", "1",                    # close forward gaps over 1 s too (default 10)
-           "-analyzeduration", "1000000", "-probesize", "2000000",  # start within ~1 s
+           # Long enough to find audio that starts late after a reconnect (1 s / 2 MB
+           # wasn't: "could not find codec parameters", the stream ends). It costs no
+           # wait: the START_BURST seconds sent at once are already there to probe.
+           "-analyzeduration", "3000000", "-probesize", "5000000",
            "-f", "mpegts", "-i", "pipe:0",
            "-map", "0", "-c", "copy",
            "-mpegts_flags", "+resend_headers", "-f", "mpegts", "pipe:1"]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     stop, state = threading.Event(), {}
     relay = Relay(channel_id, proc, stop)
+    state["relay"] = relay
     with RELAYS_LOCK:
         RELAYS.add(relay)
     threading.Thread(target=feed_ffmpeg, args=(channel_id, proc, stop, state), daemon=True).start()

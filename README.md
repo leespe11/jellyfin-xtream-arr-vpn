@@ -285,6 +285,7 @@ All in `.env`; `.env.example` explains each one. The ones you're most likely to 
 | `LIVETV_SORT_ORDER` | `asc` | `asc` or `desc` |
 | `LIVETV_STRIP_PREFIXES` / `_SUFFIXES` | provider tags | Removed from channel names and guide titles |
 | `LIVETV_BUFFER` | `8` | Seconds of cushion built before a channel plays, so it plays on through the provider's drops; `0` = none |
+| `LIVETV_START_BURST` | `2` | Seconds of that cushion sent at once when a channel starts, so Jellyfin starts sooner; the rest stays as cushion |
 | `LIVETV_IDLE_AFTER` | `20` | Seconds before a channel nobody is playing in Jellyfin is closed; `0` = never |
 | `VPN_SERVICE_PROVIDER` | asked | Any gluetun WireGuard provider |
 | `PORT_REFRESH` | `no` | Windscribe only: `yes` renews the 7-day forwarded port ([Windscribe extras](#windscribe-extras)) |
@@ -437,6 +438,9 @@ and **Shows** libraries; your own downloads are in **Movies Local** and **Shows 
   not the provider, so Live TV and movies share Dispatcharr's connection limit.
 - The provider's title tags are removed by the plugin's **Custom Title Removal Terms**
   (Provider tab).
+- Subtitles inside the provider's files are hidden in these two libraries (**Disable
+  different types of embedded subtitles: Allow None**). To show one, Jellyfin first reads the
+  whole movie, which holds the provider connection. Separately downloaded subtitles work.
 
 **Seerr sees them as available (`seerr-patch.sh`):** Seerr only marks a title available
 when Jellyfin reports its video resolution, which Jellyfin doesn't read from STRM files

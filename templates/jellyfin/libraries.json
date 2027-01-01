@@ -56,7 +56,7 @@
       ],
       "DelimiterWhitelist": [],
       "AutomaticallyAddToCollection": false,
-      "AllowEmbeddedSubtitles": "AllowAll",
+      "AllowEmbeddedSubtitles": "AllowNone",
       "TypeOptions": [
         {
           "Type": "Movie",
@@ -149,7 +149,7 @@
       ],
       "DelimiterWhitelist": [],
       "AutomaticallyAddToCollection": false,
-      "AllowEmbeddedSubtitles": "AllowAll",
+      "AllowEmbeddedSubtitles": "AllowNone",
       "TypeOptions": [
         {
           "Type": "Series",
